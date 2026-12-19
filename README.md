@@ -43,8 +43,10 @@ Benötigt Python 3 mit `tkinter` (CachyOS/Arch: `python-tk` bzw. `tk`) und
   - grün: `POD und Tunnel laufen — <profil> (<engine>)` bzw. `POD und Server
     laufen` bei Ollama/Proxy; Button deaktiviert („Alles bereit“)
   - orange: `POD läuft, Tunnel fehlt`, `POD läuft, Server/API antwortet nicht`,
-    `POD läuft, Volume voll` oder anderes Profil auf demselben Volume — mit
-    Button **„Problem beheben“**
+    `POD läuft, Volume voll` — jeweils mit Button **„Problem beheben“**
+  - blau (`info`): ein anderes Profil läuft bereits (`Aktiver POD: … ·
+    ausgewählt: …`) — Button **„Zum aktiven Profil wechseln“** wechselt direkt
+    auf das laufende Profil, ohne etwas zu starten oder zu löschen
   - neutral: `Kein POD aktiv` mit Button **„Starten“**
 - **Problem beheben** wählt automatisch die passende Aktion: Tunnel starten
   (`--tunnel-only`), `up.sh`-Reparaturlauf (inkl. GPU-Retry), Profilwechsel

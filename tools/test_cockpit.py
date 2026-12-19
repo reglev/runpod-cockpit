@@ -373,8 +373,8 @@ class CockpitActivePodTests(unittest.TestCase):
         state, text, action, conflict = cockpit.derive_cockpit_status(
             pods, profiles, "qwen38-strata", {}
         )
-        self.assertEqual((state, action, conflict), ("orange", "mismatch", "qwen38-flash-next"))
-        self.assertIn("qwen38-flash-next", text)
+        self.assertEqual((state, action, conflict), ("info", "mismatch", "qwen38-flash-next"))
+        self.assertIn("Aktiver POD", text)
 
     def test_parse_readiness_ready_and_not_ready(self) -> None:
         ready = (

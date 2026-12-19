@@ -562,7 +562,7 @@ def derive_cockpit_status(
     """Leitet die eine Statuszeile ab.
 
     Rückgabe: (state, text, action, conflict_key)
-    state: ``green`` | ``orange`` | ``neutral`` | ``unknown``
+    state: ``green`` | ``orange`` | ``info`` | ``neutral`` | ``unknown``
     action: ``start`` | ``tunnel`` | ``volume`` | ``mismatch`` | ``None``
     """
     selected = next((p for p in profiles if p.key == selected_key), None)
@@ -588,12 +588,21 @@ def derive_cockpit_status(
         for other in active_profiles:
             if other.volume and other.volume == selected.volume:
                 return (
-                    "orange",
-                    f"POD läuft: {other.key} ({other.engine}) · "
+                    "info",
+                    f"Aktiver POD: {other.key} ({other.engine}) · "
                     f"ausgewählt: {selected.key} ({selected.engine}){extra_suffix}",
                     "mismatch",
                     other.key,
                 )
+        if len(active_profiles) == 1 and not others:
+            other = active_profiles[0]
+            return (
+                "info",
+                f"Aktiver POD: {other.key} ({other.engine}) · "
+                f"ausgewählt: {selected.key} ({selected.engine})",
+                "mismatch",
+                other.key,
+            )
     if not readiness:
         return ("unknown", "Status wird geprüft …", None, None)
 
@@ -1387,6 +1396,7 @@ class CockpitApp:
         colors = {
             "green": "#15803d",
             "orange": "#b45309",
+            "info": "#1d4ed8",
             "neutral": "#475569",
             "unknown": "#334155",
         }
@@ -1403,13 +1413,20 @@ class CockpitApp:
             self.fix_btn.configure(state="disabled", text="Alles bereit")
         else:
             self.fix_btn.configure(
-                text="Starten" if action == "start" and state == "neutral" else "Problem beheben",
+                text=self._fix_button_label(),
                 state=(
                     "normal"
                     if not self.busy and current is not None
                     else "disabled"
                 ),
             )
+
+    def _fix_button_label(self) -> str:
+        if self._fix_action == "mismatch":
+            return "Zum aktiven Profil wechseln"
+        if self._fix_action == "start" and self._status_state == "neutral":
+            return "Starten"
+        return "Problem beheben"
 
     def _select_profile_key(self, key: str) -> bool:
         profile = next((p for p in self.all_profiles if p.key == key), None)
@@ -1488,10 +1505,7 @@ class CockpitApp:
             state="normal" if has_profile and not self.busy and not self.status_inflight else "disabled"
         )
         if self._fix_action is not None and has_profile and not self.busy:
-            self.fix_btn.configure(
-                state="normal",
-                text="Starten" if self._fix_action == "start" and self._status_state == "neutral" else "Problem beheben",
-            )
+            self.fix_btn.configure(state="normal", text=self._fix_button_label())
         else:
             self.fix_btn.configure(
                 state="disabled",
@@ -1796,16 +1810,8 @@ class CockpitApp:
             conflict = self._fix_conflict
             if conflict is None:
                 return
-            if messagebox.askyesno(
-                "Anderes Profil läuft",
-                f"Auf Volume '{profile.volume}' läuft bereits Pod '{conflict.pod_name}' "
-                f"mit Profil '{conflict.key}' ({conflict.engine}).\n\n"
-                f"Stattdessen '{conflict.key}' starten bzw. reparieren?",
-                parent=self.root,
-            ):
-                if self._select_profile_key(conflict.key):
-                    self._on_profile_change()
-                    self.on_start()
+            if self._select_profile_key(conflict.key):
+                self._on_profile_change()
             return
         self.on_start()
 
