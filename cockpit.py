@@ -72,6 +72,8 @@ class Profile:
     opencode_url: str
     group: str = "LLM Profile"
     root: Path = REPO
+    inplace_switch: bool = False
+    inplace_pod_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,8 @@ class PodInfo:
     desired_status: str
     runtime_status: str
     volume_id: str
+    gpu_id: str = ""
+    cost_per_hr: float = 0.0
 
 
 def _strip_config_value(raw: str) -> str:
@@ -166,27 +170,45 @@ def _profile_from_file(
         opencode_url=opencode_url.rstrip("/"),
         group=group,
         root=root,
+        inplace_switch=values.get("INPLACE_SWITCH", "") == "1",
+        inplace_pod_names=tuple(
+            name
+            for name in values.get("INPLACE_POD_NAMES", "").split()
+            if name
+        ),
     )
 
 
 def project_roots(repo: Path = REPO) -> list[tuple[str, Path]]:
     """Alle bekannten Runpod-Projekte als (Gruppenname, Projekt-Root)."""
-    roots: list[tuple[str, Path]] = [("LLM Profile", repo)]
+    roots: list[tuple[str, Path]] = []
+    # LLM-Projekt: entweder dieses Repo (Altlayout) oder der Nachbar runpod-llm.
+    llm_candidates = [repo, repo.parent / "runpod-llm"]
+    llm_root = next(
+        (
+            path
+            for path in llm_candidates
+            if (path / "up.sh").is_file()
+            and ((path / "conf").is_dir() or (path / "config.env").is_file())
+        ),
+        None,
+    )
+    if llm_root is not None:
+        roots.append(("LLM Profile", llm_root.resolve()))
     # ComfyUI liegt als Schwesterprojekt unter ~/Projects/runpod/comfyui.
-    if repo.resolve() == REPO.resolve():
-        comfy = repo.parent / "runpod" / "comfyui"
-        if (comfy / "up.sh").is_file() and (comfy / "conf").is_dir():
-            roots.append(("ComfyUI Profile", comfy))
-        # Optional weitere Projekte per Umgebungsvariable:
-        # RUNPOD_COCKPIT_PROJECTS="Name=/pfad;Andere=/pfad2"
-        extra = os.environ.get("RUNPOD_COCKPIT_PROJECTS", "")
-        for item in extra.split(";"):
-            if "=" not in item:
-                continue
-            name, raw_path = item.split("=", 1)
-            path = Path(raw_path).expanduser()
-            if name.strip() and (path / "up.sh").is_file():
-                roots.append((name.strip(), path))
+    comfy = repo.parent / "runpod" / "comfyui"
+    if (comfy / "up.sh").is_file() and (comfy / "conf").is_dir():
+        roots.append(("ComfyUI Profile", comfy.resolve()))
+    # Optional weitere Projekte per Umgebungsvariable:
+    # RUNPOD_COCKPIT_PROJECTS="Name=/pfad;Andere=/pfad2"
+    extra = os.environ.get("RUNPOD_COCKPIT_PROJECTS", "")
+    for item in extra.split(";"):
+        if "=" not in item:
+            continue
+        name, raw_path = item.split("=", 1)
+        path = Path(raw_path).expanduser()
+        if name.strip() and (path / "up.sh").is_file():
+            roots.append((name.strip(), path.resolve()))
     return roots
 
 
@@ -255,7 +277,7 @@ def profile_label(profile: Profile) -> str:
 
 
 def profile_info_text(profile: Profile) -> str:
-    parts = []
+    parts = [f"Gruppe: {profile.group}"]
     if profile.engine:
         parts.append(f"Engine: {profile.engine}")
     if profile.pod_name:
@@ -385,6 +407,10 @@ def parse_pods_json(text: str) -> list[PodInfo]:
         pod_id = str(item.get("id") or "").strip()
         if not pod_id:
             continue
+        try:
+            cost_per_hr = float(item.get("costPerHr") or 0)
+        except (TypeError, ValueError):
+            cost_per_hr = 0.0
         pods.append(
             PodInfo(
                 id=pod_id,
@@ -392,6 +418,8 @@ def parse_pods_json(text: str) -> list[PodInfo]:
                 desired_status=str(item.get("desiredStatus") or ""),
                 runtime_status=str(item.get("runtimeStatus") or ""),
                 volume_id=str(item.get("networkVolumeId") or ""),
+                gpu_id=str(item.get("gpuId") or item.get("imageName") or ""),
+                cost_per_hr=cost_per_hr,
             )
         )
     return pods
@@ -505,17 +533,72 @@ def parse_readiness(text: str) -> dict[str, str]:
     return fields
 
 
+def normalize_readiness(profile: Profile, text: str) -> dict[str, str]:
+    """Vereinheitlicht die Bereitschaftszeilen über Projekte hinweg.
+
+    LLM-Profile liefern die Felder direkt aus status.sh. Ältere Projekte (z. B.
+    ComfyUI) liefern nur `Pod (...)` und `ComfyUI: erreichbar ...`; daraus
+    werden die gleichen Bereitschaftsfelder abgeleitet.
+    """
+    fields = parse_readiness(text)
+    if "Gesamtstatus" in fields:
+        return fields
+    if profile.engine == "ComfyUI" or "ComfyUI:" in text:
+        stopped = "Pod gestoppt" in text
+        pod_active = (
+            "runtimeStatus=running" in text
+            or "runtimeStatus=initializing" in text
+        ) and not stopped
+        api_ready = "ComfyUI: erreichbar unter" in text
+        if api_ready:
+            pod = "BEREIT — Pod läuft, Server/API erreichbar"
+            total = "BEREIT — Pod und Server sind einsatzbereit"
+        elif pod_active:
+            pod = "NICHT BEREIT — Pod läuft, aber Server/API antwortet nicht"
+            total = "NICHT BEREIT — Pod/Server nicht erreichbar"
+        else:
+            pod = "NICHT BEREIT — Pod nicht aktiv"
+            total = "NICHT BEREIT — Pod/Server nicht erreichbar"
+        return {
+            "Volume-Bereitschaft": "BEREIT — Schreibzugriff auf das Volume möglich",
+            "Pod-Bereitschaft": pod,
+            "Tunnel-Bereitschaft": "NICHT NÖTIG — ComfyUI nutzt die Proxy-URL",
+            "Gesamtstatus": total,
+        }
+    return fields
+
+
+def profile_for_pod(pod: PodInfo, profiles: list[Profile]) -> Profile | None:
+    """Ordnet einen Pod einem Profil zu: exakter POD_NAME vor INPLACE_Aliasen."""
+    for profile in profiles:
+        if profile.pod_name and profile.pod_name == pod.name:
+            return profile
+    for profile in profiles:
+        if pod.name in profile.inplace_pod_names:
+            return profile
+    return None
+
+
+def resolve_start_conflict(profile: Profile, conflict: Profile) -> str:
+    """Entscheidet, wie beim Start mit einem laufenden anderen Profil umzugehen ist."""
+    if profile == conflict:
+        return "none"
+    if profile.inplace_switch and conflict.inplace_switch:
+        return "inplace"
+    return "other"
+
+
 def derive_cockpit_status(
     pods: list[PodInfo],
     profiles: list[Profile],
     selected_key: str,
     readiness: dict[str, str],
     status_error: str = "",
-) -> tuple[str, str, str | None, str | None]:
+) -> tuple[str, str, str | None, Profile | None]:
     """Leitet die eine Statuszeile ab.
 
     Rückgabe: (state, text, action, conflict_key)
-    state: ``green`` | ``orange`` | ``neutral`` | ``unknown``
+    state: ``green`` | ``orange`` | ``info`` | ``neutral`` | ``unknown``
     action: ``start`` | ``tunnel`` | ``volume`` | ``mismatch`` | ``None``
     """
     selected = next((p for p in profiles if p.key == selected_key), None)
@@ -525,15 +608,25 @@ def derive_cockpit_status(
     if status_error:
         return ("orange", f"Status nicht abrufbar: {status_error}", "start", None)
 
-    by_pod = {p.pod_name: p for p in profiles if p.pod_name}
     active = [pod for pod in pods if _pod_is_active(pod)]
-    active_profiles = [by_pod[pod.name] for pod in active if pod.name in by_pod]
-    selected_active = any(p.key == selected_key for p in active_profiles)
-    others = [p for p in active if p.name not in by_pod or by_pod[p.name].key != selected_key]
+    active_profiles = [
+        profile
+        for profile in (profile_for_pod(pod, profiles) for pod in active)
+        if profile is not None
+    ]
+    selected_active = selected is not None and any(
+        p == selected for p in active_profiles
+    )
+    others = [
+        pod
+        for pod in active
+        if selected is None or profile_for_pod(pod, profiles) != selected
+    ]
     extra_suffix = ""
     if others:
         names = ", ".join(
-            by_pod[p.name].key if p.name in by_pod else p.name for p in others
+            (profile_for_pod(p, profiles).key if profile_for_pod(p, profiles) else p.name)
+            for p in others
         )
         extra_suffix = f" · weitere PODs: {names}"
 
@@ -541,12 +634,21 @@ def derive_cockpit_status(
         for other in active_profiles:
             if other.volume and other.volume == selected.volume:
                 return (
-                    "orange",
-                    f"POD läuft: {other.key} ({other.engine}) · "
+                    "info",
+                    f"Aktiver POD: {other.key} ({other.engine}) · "
                     f"ausgewählt: {selected.key} ({selected.engine}){extra_suffix}",
                     "mismatch",
-                    other.key,
+                    other,
                 )
+        if len(active_profiles) == 1 and not others:
+            other = active_profiles[0]
+            return (
+                "info",
+                f"Aktiver POD: {other.key} ({other.engine}) · "
+                f"ausgewählt: {selected.key} ({selected.engine})",
+                "mismatch",
+                other,
+            )
     if not readiness:
         return ("unknown", "Status wird geprüft …", None, None)
 
@@ -802,11 +904,15 @@ def should_retry_output(output: str) -> bool:
 class CockpitApp:
     def __init__(self, root: "tk.Tk") -> None:
         self.root = root
-        self.root.title("runpod-llm Cockpit")
+        self.root.title("Runpod Cockpit")
         self.root.geometry("1040x780")
         self.root.minsize(860, 640)
 
+        self.all_profiles: list[Profile] = []
+        self.groups: list[str] = []
+        self._last_key_by_group: dict[str, str] = {}
         self.profiles_by_label: dict[str, Profile] = {}
+        self.group_var = tk.StringVar()
         self.profile_var = tk.StringVar()
         self.retry_var = tk.BooleanVar(value=True)
         self.retry_delay_var = tk.StringVar(value=str(DEFAULT_RETRY_SECONDS))
@@ -953,7 +1059,7 @@ class CockpitApp:
 
         header = ttk.Frame(outer)
         header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(2, weight=1)
+        header.columnconfigure(4, weight=1)
 
         icon_path = next(
             (
@@ -988,14 +1094,23 @@ class CockpitApp:
             )
         icon_widget.grid(row=0, column=0, sticky="w", padx=(0, 8))
 
-        ttk.Label(header, text="Profil:").grid(row=0, column=1, sticky="w")
+        ttk.Label(header, text="Gruppe:").grid(row=0, column=1, sticky="w")
+        self.group_combo = ttk.Combobox(
+            header,
+            textvariable=self.group_var,
+            state="readonly",
+            width=18,
+        )
+        self.group_combo.grid(row=0, column=2, sticky="w", padx=(6, 12))
+        self.group_combo.bind("<<ComboboxSelected>>", self._on_group_change)
+        ttk.Label(header, text="Profil:").grid(row=0, column=3, sticky="w")
         self.profile_combo = ttk.Combobox(
             header,
             textvariable=self.profile_var,
             state="readonly",
-            width=38,
+            width=34,
         )
-        self.profile_combo.grid(row=0, column=2, sticky="w", padx=(6, 6))
+        self.profile_combo.grid(row=0, column=4, sticky="w", padx=(6, 6))
         self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_change)
         self.engine_badge = tk.Label(
             header,
@@ -1006,17 +1121,17 @@ class CockpitApp:
             bg="#64748b",
             fg="#ffffff",
         )
-        self.engine_badge.grid(row=0, column=3, sticky="e", padx=(0, 6))
+        self.engine_badge.grid(row=0, column=5, sticky="e", padx=(0, 6))
         self.rename_btn = ttk.Button(
             header, text="✎ Umbenennen…", command=self.on_rename_profile
         )
-        self.rename_btn.grid(row=0, column=4, sticky="e", padx=(0, 6))
+        self.rename_btn.grid(row=0, column=6, sticky="e", padx=(0, 6))
         ttk.Button(header, text="⟳ Profile", command=self._reload_profiles).grid(
-            row=0, column=5, sticky="e"
+            row=0, column=7, sticky="e"
         )
 
         self.status_bar = tk.Frame(header, bg="#334155", padx=12, pady=9)
-        self.status_bar.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(10, 0))
+        self.status_bar.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(10, 0))
         self.status_dot = tk.Label(
             self.status_bar,
             text="●",
@@ -1058,7 +1173,7 @@ class CockpitApp:
             style="Dim.TLabel",
             anchor="w",
         )
-        self.usage_label.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(5, 0))
+        self.usage_label.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(5, 0))
 
         self.info_label = ttk.Label(
             outer,
@@ -1100,6 +1215,12 @@ class CockpitApp:
             command=self.on_volumes,
         )
         self.destroy_btn.pack(side="left", padx=(6, 0))
+        self.pods_btn = ttk.Button(
+            actions,
+            text="Pods…",
+            command=self.on_pods,
+        )
+        self.pods_btn.pack(side="left", padx=(6, 0))
 
         self.cancel_btn = ttk.Button(
             actions, text="Aktion abbrechen", command=self.on_cancel, state="disabled"
@@ -1222,39 +1343,78 @@ class CockpitApp:
     # ------------------------------------------------------------- Profile
     def _reload_profiles(self, initial: bool = False) -> None:
         previous = self._current_profile()
-        discovered = discover_profiles()
-        self.profiles_by_label = {profile_label(p): p for p in discovered}
-        labels = list(self.profiles_by_label)
-        self.profile_combo.configure(values=labels)
-        if not labels:
+        previous_group = self.group_var.get()
+        self.all_profiles = discover_profiles(all_projects=True)
+        groups: list[str] = []
+        for profile in self.all_profiles:
+            if profile.group not in groups:
+                groups.append(profile.group)
+        self.groups = groups
+        self.group_combo.configure(values=groups)
+        if not groups:
+            self.group_var.set("")
+            self.profiles_by_label = {}
+            self.profile_combo.configure(values=[])
             self.profile_var.set("")
-            self.info_label.configure(
-                text="Keine Profile unter conf/*/config.env oder config.env gefunden."
-            )
+            self.info_label.configure(text="Keine Profile in den Runpod-Projekten gefunden.")
             self.command_var.set("")
             self._set_engine_badge("")
             self.start_btn.configure(text="▶ Starten")
             self._update_buttons()
             return
-        selected_key = previous.key if previous is not None else default_profile_key(discovered)
-        if selected_key not in {p.key for p in discovered}:
-            selected_key = default_profile_key(discovered)
-        selected_label = next(
-            label for label, p in self.profiles_by_label.items() if p.key == selected_key
-        )
-        self.profile_var.set(selected_label)
+        if previous_group in groups:
+            group = previous_group
+        elif previous is not None and previous.group in groups:
+            group = previous.group
+        else:
+            group = groups[0]
+        self.group_var.set(group)
+        prefer = previous.key if previous is not None and previous.group == group else None
+        self._populate_profile_combo(group, prefer_key=prefer)
         self._update_profile_info()
         self._update_buttons()
         if initial:
             self._append_log(
-                f"Cockpit bereit — {len(labels)} Profil(e) gefunden, Repo: {REPO}"
+                f"Cockpit bereit — {len(self.all_profiles)} Profil(e) in "
+                f"{', '.join(groups)}"
             )
         self._render_top_status()
+
+    def _populate_profile_combo(
+        self, group: str, *, prefer_key: str | None = None
+    ) -> None:
+        group_profiles = [p for p in self.all_profiles if p.group == group]
+        self.profiles_by_label = {profile_label(p): p for p in group_profiles}
+        labels = list(self.profiles_by_label)
+        self.profile_combo.configure(values=labels)
+        if not labels:
+            self.profile_var.set("")
+            return
+        if prefer_key and any(p.key == prefer_key for p in group_profiles):
+            selected_key = prefer_key
+        else:
+            root = group_profiles[0].root
+            selected_key = default_profile_key(group_profiles, root, group=group)
+        selected_label = next(
+            label for label, p in self.profiles_by_label.items() if p.key == selected_key
+        )
+        self.profile_var.set(selected_label)
 
     def _current_profile(self) -> Profile | None:
         return self.profiles_by_label.get(self.profile_var.get())
 
+    def _on_group_change(self, _event=None) -> None:
+        if self.busy:
+            return
+        group = self.group_var.get()
+        prefer = self._last_key_by_group.get(group)
+        self._populate_profile_combo(group, prefer_key=prefer)
+        self._on_profile_change()
+
     def _on_profile_change(self, _event=None) -> None:
+        profile = self._current_profile()
+        if profile is not None:
+            self._last_key_by_group[profile.group] = profile.key
         self._update_profile_info()
         self._update_buttons()
         self._render_readiness("")
@@ -1265,15 +1425,20 @@ class CockpitApp:
     def _render_readiness(self, text: str = "") -> None:
         """Parst den Status und aktualisiert die eine Statuszeile."""
         self._status_error = text if text.startswith("Status fehlgeschlagen") else ""
-        self._readiness_fields = parse_readiness(text)
+        profile = self._current_profile()
+        self._readiness_fields = (
+            normalize_readiness(profile, text)
+            if profile is not None
+            else parse_readiness(text)
+        )
         self._render_top_status()
 
     def _render_top_status(self) -> None:
         """Eine einzige Statuszeile: grün (alles läuft) oder orange (Problem)."""
-        profiles = list(self.profiles_by_label.values())
+        profiles = list(self.all_profiles)
         current = self._current_profile()
         selected_key = current.key if current is not None else ""
-        state, text, action, conflict_key = derive_cockpit_status(
+        state, text, action, conflict = derive_cockpit_status(
             self._pods,
             profiles,
             selected_key,
@@ -1283,15 +1448,14 @@ class CockpitApp:
         colors = {
             "green": "#15803d",
             "orange": "#b45309",
+            "info": "#1d4ed8",
             "neutral": "#475569",
             "unknown": "#334155",
         }
         bg = colors.get(state, "#334155")
         self._status_state = state
         self._fix_action = action
-        self._fix_conflict = next(
-            (p for p in profiles if p.key == conflict_key), None
-        )
+        self._fix_conflict = conflict
         self.status_bar.configure(bg=bg)
         self.status_dot.configure(bg=bg, fg="#ffffff")
         self.status_label.configure(bg=bg, text=text)
@@ -1299,7 +1463,7 @@ class CockpitApp:
             self.fix_btn.configure(state="disabled", text="Alles bereit")
         else:
             self.fix_btn.configure(
-                text="Starten" if action == "start" and state == "neutral" else "Problem beheben",
+                text=self._fix_button_label(),
                 state=(
                     "normal"
                     if not self.busy and current is not None
@@ -1307,19 +1471,26 @@ class CockpitApp:
                 ),
             )
 
-    def _select_profile_key(self, key: str) -> bool:
-        for label, profile in self.profiles_by_label.items():
-            if profile.key == key:
+    def _fix_button_label(self) -> str:
+        if self._fix_action == "mismatch":
+            return "Zum aktiven Profil wechseln"
+        if self._fix_action == "start" and self._status_state == "neutral":
+            return "Starten"
+        return "Problem beheben"
+
+    def _select_profile(self, profile: Profile) -> bool:
+        if self.group_var.get() != profile.group:
+            self.group_var.set(profile.group)
+            self._populate_profile_combo(profile.group, prefer_key=profile.key)
+        for label, candidate in self.profiles_by_label.items():
+            if candidate == profile:
                 self.profile_var.set(label)
                 return True
         return False
 
-    def _switch_to_running_profile(self) -> None:
-        key = self._running_profile_key
-        if not key:
-            return
-        if self._select_profile_key(key):
-            self._on_profile_change()
+    def _select_profile_key(self, key: str) -> bool:
+        profile = next((p for p in self.all_profiles if p.key == key), None)
+        return self._select_profile(profile) if profile is not None else False
 
     def _status_after_profile_change(self) -> None:
         self._profile_change_job = None
@@ -1338,6 +1509,7 @@ class CockpitApp:
             "llama.cpp": "#0f766e",
             "vLLM": "#c2410c",
             "Ollama": "#334155",
+            "ComfyUI": "#9d174d",
         }
         if engine:
             self.engine_badge.configure(text=f" Engine: {engine} ", bg=colors.get(engine, "#64748b"))
@@ -1353,9 +1525,11 @@ class CockpitApp:
             self.start_btn.configure(text="▶ Starten")
             return
         self.info_label.configure(text=profile_info_text(profile))
+        root_label = "." if profile.root == REPO else str(profile.root)
         self.command_var.set(
-            f"Befehle: ./up.sh --conf {profile.key}   ·   ./status.sh --conf {profile.key}"
-            f"   ·   ./down.sh --conf {profile.key}"
+            f"Befehle: {root_label}/up.sh --conf {profile.key}"
+            f"   ·   {root_label}/status.sh --conf {profile.key}"
+            f"   ·   {root_label}/down.sh --conf {profile.key}"
         )
         self._set_engine_badge(profile.engine)
         self.start_btn.configure(text=f"▶ Starten ({profile.engine})")
@@ -1364,6 +1538,7 @@ class CockpitApp:
         profile = self._current_profile()
         has_profile = profile is not None
         ready = self._status_state == "green"
+        self.group_combo.configure(state="disabled" if self.busy else "readonly")
         self.profile_combo.configure(state="disabled" if self.busy else "readonly")
         state = "normal" if has_profile and not self.busy else "disabled"
         if ready and has_profile:
@@ -1377,14 +1552,12 @@ class CockpitApp:
         self.stop_btn.configure(state=state)
         self.rename_btn.configure(state=state)
         self.destroy_btn.configure(state="normal" if not self.busy else "disabled")
+        self.pods_btn.configure(state="normal" if not self.busy else "disabled")
         self.status_btn.configure(
             state="normal" if has_profile and not self.busy and not self.status_inflight else "disabled"
         )
         if self._fix_action is not None and has_profile and not self.busy:
-            self.fix_btn.configure(
-                state="normal",
-                text="Starten" if self._fix_action == "start" and self._status_state == "neutral" else "Problem beheben",
-            )
+            self.fix_btn.configure(state="normal", text=self._fix_button_label())
         else:
             self.fix_btn.configure(
                 state="disabled",
@@ -1400,13 +1573,14 @@ class CockpitApp:
         input_text: str | None = None,
         quiet: bool = False,
         tag: str = "log",
+        cwd: Path | None = None,
     ) -> tuple[int, str]:
         """Startet einen Prozess, streamt Ausgabe in die Queue, gibt (rc, out)."""
         with self.proc_lock:
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    cwd=str(REPO),
+                    cwd=str(cwd or REPO),
                     env=build_env(),
                     stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
@@ -1444,16 +1618,19 @@ class CockpitApp:
         self,
         args: list[str],
         *,
+        root: Path | None = None,
         input_text: str | None = None,
         quiet: bool = False,
         tag: str = "log",
     ) -> tuple[int, str]:
-        """Startet ein Repo-Skript über _run_command."""
+        """Startet ein Projektskript (Default: dieses Repo) über _run_command."""
+        project_root = root or REPO
         return self._run_command(
-            [str(REPO / args[0]), *args[1:]],
+            [str(project_root / args[0]), *args[1:]],
             input_text=input_text,
             quiet=quiet,
             tag=tag,
+            cwd=project_root,
         )
 
     def _terminate_current(self) -> None:
@@ -1485,14 +1662,14 @@ class CockpitApp:
         profile = self._current_profile()
         if profile is None or self.busy or self.status_inflight:
             return
-        self._start_status(profile.key, quiet=quiet)
+        self._start_status(profile, quiet=quiet)
 
     def _initial_status(self) -> None:
         if self._current_profile() is not None:
             self._set_text(self.status_text, "Status wird geladen …")
             self.refresh_status(quiet=True)
 
-    def _start_status(self, profile_key: str, *, quiet: bool) -> None:
+    def _start_status(self, profile: Profile, *, quiet: bool) -> None:
         if self.status_inflight:
             return
         self.status_inflight = True
@@ -1501,7 +1678,9 @@ class CockpitApp:
         def worker() -> None:
             try:
                 rc, out = self._run_script(
-                    ["status.sh", "--conf", profile_key], quiet=True
+                    ["status.sh", "--conf", profile.key],
+                    root=profile.root,
+                    quiet=True,
                 )
                 if not out.strip():
                     out = (
@@ -1518,10 +1697,10 @@ class CockpitApp:
                     pods = fetch_pods()
                 except Exception as err:  # noqa: BLE001
                     pods_error = str(err)
-                self.events.put(("status", out, profile_key, pods, pods_error))
+                self.events.put(("status", out, profile, pods, pods_error))
             except Exception as err:  # noqa: BLE001 - UI darf nicht hängen bleiben
                 self.events.put(
-                    ("status", f"Status fehlgeschlagen: {err}", profile_key, None, "")
+                    ("status", f"Status fehlgeschlagen: {err}", profile, None, "")
                 )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1568,16 +1747,17 @@ class CockpitApp:
         self._update_buttons()
 
     def _other_active_profile_same_volume(self, profile: Profile) -> Profile | None:
-        """Findet ein anderes aktives Repo-Profil auf demselben Volume."""
-        by_pod = {
-            p.pod_name: p for p in self.profiles_by_label.values() if p.pod_name
-        }
+        """Findet ein anderes aktives Profil (alle Projekte) auf demselben Volume."""
         active_profiles = [
-            by_pod[pod.name]
-            for pod in self._pods
-            if _pod_is_active(pod) and pod.name in by_pod
+            p
+            for p in (
+                profile_for_pod(pod, self.all_profiles)
+                for pod in self._pods
+                if _pod_is_active(pod)
+            )
+            if p is not None
         ]
-        if any(p.key == profile.key for p in active_profiles):
+        if any(p == profile for p in active_profiles):
             return None
         for other in active_profiles:
             if other.volume and other.volume == profile.volume:
@@ -1596,7 +1776,18 @@ class CockpitApp:
         self._render_top_status()
         conflict = self._other_active_profile_same_volume(profile)
         if conflict is not None:
-            if messagebox.askyesno(
+            mode = resolve_start_conflict(profile, conflict)
+            if mode == "inplace":
+                if not messagebox.askyesno(
+                    "In-Place-Engine-Wechsel",
+                    f"Im laufenden Pod läuft '{conflict.key}' ({conflict.engine}).\n\n"
+                    f"Auf '{profile.key}' ({profile.engine}) im SELBEN Pod wechseln?\n"
+                    "Der Pod bleibt erhalten (keine Neuerstellung, kein GPU-Stock-Risiko); "
+                    "nur die Engine wird neu gestartet.",
+                    parent=self.root,
+                ):
+                    return
+            elif messagebox.askyesno(
                 "Anderes Profil läuft",
                 f"Auf Volume '{profile.volume}' läuft bereits Pod '{conflict.pod_name}' "
                 f"mit Profil '{conflict.key}' ({conflict.engine}).\n\n"
@@ -1604,12 +1795,15 @@ class CockpitApp:
                 f"(Für '{profile.key}' zuerst den laufenden Pod stoppen.)",
                 parent=self.root,
             ):
-                if self._select_profile_key(conflict.key):
+                if self._select_profile(conflict):
                     self._on_profile_change()
                     self.on_start()
-            return
+                return
+            else:
+                return
         key = profile.key
         engine = profile.engine
+        project_root = profile.root
         retry = self.retry_var.get()
         delay = self._retry_delay()
         self._begin_action(f"Starte {key} ({engine}) …")
@@ -1623,7 +1817,7 @@ class CockpitApp:
                     self.events.put(("log", f"--- Start {key} ({engine}): Versuch {attempt} ---"))
                 else:
                     self.events.put(("state", f"Starte {key} ({engine}) …"))
-                rc, out = self._run_script(["up.sh", "--conf", key])
+                rc, out = self._run_script(["up.sh", "--conf", key], root=project_root)
                 if self.cancel_event.is_set():
                     self.events.put(("log", "!! Start abgebrochen."))
                     self.events.put(("action_done", "start", False, "abgebrochen"))
@@ -1684,16 +1878,8 @@ class CockpitApp:
             conflict = self._fix_conflict
             if conflict is None:
                 return
-            if messagebox.askyesno(
-                "Anderes Profil läuft",
-                f"Auf Volume '{profile.volume}' läuft bereits Pod '{conflict.pod_name}' "
-                f"mit Profil '{conflict.key}' ({conflict.engine}).\n\n"
-                f"Stattdessen '{conflict.key}' starten bzw. reparieren?",
-                parent=self.root,
-            ):
-                if self._select_profile_key(conflict.key):
-                    self._on_profile_change()
-                    self.on_start()
+            if self._select_profile(conflict):
+                self._on_profile_change()
             return
         self.on_start()
 
@@ -1773,11 +1959,14 @@ class CockpitApp:
         if profile is None or self.busy:
             return
         key = profile.key
+        project_root = profile.root
         self._begin_action(f"Starte SSH-Tunnel für {key} …")
         self._append_log(f"=== Tunnel starten: {key} ===")
 
         def worker() -> None:
-            rc, _out = self._run_script(["up.sh", "--conf", key, "--tunnel-only"])
+            rc, _out = self._run_script(
+                ["up.sh", "--conf", key, "--tunnel-only"], root=project_root
+            )
             if self.cancel_event.is_set():
                 self.events.put(("log", "!! Tunnel-Start abgebrochen."))
                 self.events.put(("action_done", "tunnel", False, "abgebrochen"))
@@ -1810,16 +1999,23 @@ class CockpitApp:
         ):
             return
         key = profile.key
+        project_root = profile.root
         self._begin_action(f"Stoppe {key} …")
         self._append_log(f"=== Stop {key} ===")
 
         def worker() -> None:
-            rc, _out = self._run_script(["down.sh", "--conf", key])
+            rc, out = self._run_script(["down.sh", "--conf", key], root=project_root)
             if self.cancel_event.is_set():
                 self.events.put(("log", "!! Stop abgebrochen."))
                 self.events.put(("action_done", "stop", False, "abgebrochen"))
                 return
             ok = rc == 0
+            if ok and ("Kein aktiver Pod" in out or "nichts zu tun" in out):
+                self.events.put(
+                    ("log", f"=== Stop: kein aktiver Pod für {key} gefunden — nichts gestoppt ===")
+                )
+                self.events.put(("action_done", "stop", True, "kein-pod"))
+                return
             self.events.put(
                 (
                     "log",
@@ -1853,7 +2049,7 @@ class CockpitApp:
         if new_name is None:
             return
         try:
-            new_config = rename_profile(REPO, profile.key, new_name)
+            new_config = rename_profile(profile.root, profile.key, new_name)
         except (ValueError, OSError) as err:
             messagebox.showerror("Profil umbenennen", str(err), parent=self.root)
             return
@@ -1863,23 +2059,95 @@ class CockpitApp:
         )
         self.state_var.set(f"Profil umbenannt: {new_key}")
         self._reload_profiles()
-        for label, p in self.profiles_by_label.items():
-            if p.key == new_key:
-                self.profile_var.set(label)
-                break
+        renamed = next(
+            (
+                p
+                for p in self.all_profiles
+                if p.root == profile.root and p.key == new_key
+            ),
+            None,
+        )
+        if renamed is not None:
+            self._select_profile(renamed)
         self._update_profile_info()
         self._update_buttons()
         self._status_after_profile_change()
 
     def profiles_for_volume(self, volume_name: str) -> list[str]:
-        """Profilnamen, die laut Config dasselbe Volume verwenden."""
+        """Profilnamen (aller Projekte), die dasselbe Volume verwenden."""
         return sorted(
             {
-                p.key
-                for p in self.profiles_by_label.values()
+                f"{p.key} ({p.group})"
+                for p in self.all_profiles
                 if p.volume and p.volume == volume_name
             }
         )
+
+    def on_pods(self) -> None:
+        if self.busy:
+            return
+        PodDialog(self)
+
+    def start_pod_action(self, action: str, pods: list[PodInfo]) -> None:
+        if self.busy or not pods:
+            return
+        verbs = {
+            "start": ("start", "Starte"),
+            "stop": ("stop", "Stoppe"),
+            "restart": ("restart", "Starte neu"),
+            "delete": ("delete", "Lösche"),
+        }
+        if action not in verbs:
+            return
+        subcmd, verb = verbs[action]
+        names = ", ".join(f"{p.name} ({p.id})" for p in pods)
+        self._begin_action(f"{verb} {len(pods)} Pod(s) …")
+        self._append_log(f"=== Pods {subcmd}: {names} ===")
+
+        def worker() -> None:
+            failures: list[str] = []
+            for pod in pods:
+                if self.cancel_event.is_set():
+                    break
+                self.events.put(("state", f"{verb} Pod {pod.name} ({pod.id}) …"))
+                rc, _out = self._run_command(
+                    [
+                        resolve_runpodctl(),
+                        "pod",
+                        subcmd,
+                        pod.id,
+                        "-o",
+                        "json",
+                    ]
+                )
+                if rc == 0:
+                    self.events.put(("log", f"Pod {subcmd}: {pod.name} ({pod.id}) ok"))
+                else:
+                    failures.append(f"{pod.name} ({pod.id}): Exit {rc}")
+                    self.events.put(
+                        ("log", f"FEHLER: Pod {pod.name} ({pod.id}) {subcmd} — Exit {rc}")
+                    )
+            if self.cancel_event.is_set():
+                self.events.put(("log", f"!! Pod-Aktion '{subcmd}' abgebrochen."))
+                self.events.put(("action_done", f"pod_{action}", False, "abgebrochen"))
+                return
+            ok = not failures
+            self.events.put(
+                (
+                    "log",
+                    f"=== Pods {subcmd} {'erledigt' if ok else 'mit Fehlern'}: {names} ===",
+                )
+            )
+            self.events.put(
+                (
+                    "action_done",
+                    f"pod_{action}",
+                    ok,
+                    "erfolgreich" if ok else "; ".join(failures),
+                )
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def on_volumes(self) -> None:
         if self.busy:
@@ -2017,14 +2285,14 @@ class CockpitApp:
                 elif kind == "usage":
                     self.usage_label.configure(text=format_usage_text(event[1]))
                 elif kind == "status":
-                    _, text, profile_key, pods, pods_error = event
+                    _, text, profile, pods, pods_error = event
                     if pods is not None:
                         self._pods = pods
                         self._pods_error = ""
                     elif pods_error:
                         self._pods_error = pods_error
                     current = self._current_profile()
-                    if current is not None and profile_key == current.key:
+                    if current is not None and profile == current:
                         self._set_text(self.status_text, text)
                         self.status_time_var.set(
                             f"Status: {time.strftime('%H:%M:%S')}"
@@ -2045,7 +2313,12 @@ class CockpitApp:
                     elif action == "tunnel" and not ok:
                         self.state_var.set(f"Tunnel-Start fehlgeschlagen ({info})")
                     elif action == "stop" and ok:
-                        self.state_var.set("Pod gestoppt — Volume bleibt erhalten")
+                        if info == "kein-pod":
+                            self.state_var.set(
+                                "Kein aktiver Pod für dieses Profil — nichts gestoppt"
+                            )
+                        else:
+                            self.state_var.set("Pod gestoppt — Volume bleibt erhalten")
                     elif action == "delete_volumes" and ok:
                         self.state_var.set("Volume(s) gelöscht")
                     elif action == "delete_volumes" and not ok:
@@ -2054,6 +2327,12 @@ class CockpitApp:
                         self.state_var.set(f"Volume vergrößert auf {info} GB — Status wird aktualisiert")
                     elif action == "grow_volume" and not ok:
                         self.state_var.set(f"Volume-Vergrößerung fehlgeschlagen ({info})")
+                    elif action.startswith("pod_") and ok:
+                        self.state_var.set(
+                            "Pod-Aktion erledigt — Status wird aktualisiert"
+                        )
+                    elif action.startswith("pod_") and not ok:
+                        self.state_var.set(f"Pod-Aktion fehlgeschlagen ({info})")
                     elif info == "abgebrochen":
                         self.state_var.set("Aktion abgebrochen")
                     else:
@@ -2088,6 +2367,414 @@ class CockpitApp:
         self._usage_stop.set()
         self._terminate_current()
         self.root.destroy()
+
+
+class PodDialog:
+    """Listet alle Pods des Accounts und erlaubt Start/Stop/Restart/Löschen/Logs/SSH."""
+
+    def __init__(self, app: CockpitApp) -> None:
+        self.app = app
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Pods — Runpod")
+        self.win.geometry("930x620")
+        self.win.minsize(760, 500)
+        self.win.configure(bg=app.bg_color)
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.columnconfigure(0, weight=1)
+        self.win.rowconfigure(1, weight=1)
+        self._closed = False
+        self._loading = False
+        self._queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self._pods: list[PodInfo] = []
+        self._vars: dict[str, tk.BooleanVar] = {}
+
+        head = ttk.Frame(self.win, padding=(14, 12, 14, 6))
+        head.grid(row=0, column=0, sticky="ew")
+        ttk.Label(
+            head,
+            text="Pods",
+            font=(app.font_family, 13, "bold"),
+        ).pack(anchor="w")
+        ttk.Label(
+            head,
+            text=(
+                "Alle Pods des Runpod-Accounts (auch gestoppte). Auswahl per Checkbox; "
+                "Aktionen wirken auf die ausgewählten Pods. Löschen ist unwiderruflich."
+            ),
+            style="Dim.TLabel",
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        list_frame = ttk.LabelFrame(self.win, text="Pods", padding=8)
+        list_frame.grid(row=1, column=0, sticky="nsew", padx=14)
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(
+            list_frame, highlightthickness=0, background=app.bg_color
+        )
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.canvas.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.inner = ttk.Frame(self.canvas)
+        self._inner_window = self.canvas.create_window(
+            (0, 0), window=self.inner, anchor="nw"
+        )
+        self.inner.bind(
+            "<Configure>",
+            lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        )
+        self.canvas.bind(
+            "<Configure>",
+            lambda e: self.canvas.itemconfigure(self._inner_window, width=e.width),
+        )
+
+        footer = ttk.Frame(self.win, padding=(14, 8, 14, 12))
+        footer.grid(row=2, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        self.summary_label = ttk.Label(
+            footer, text="", style="Dim.TLabel", anchor="w"
+        )
+        self.summary_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+
+        left = ttk.Frame(footer)
+        left.grid(row=1, column=0, sticky="w")
+        self.select_all_btn = ttk.Button(
+            left, text="Alle auswählen", command=self._select_all
+        )
+        self.select_all_btn.pack(side="left")
+        self.clear_btn = ttk.Button(
+            left, text="Auswahl aufheben", command=self._clear_selection
+        )
+        self.clear_btn.pack(side="left", padx=(6, 0))
+        self.refresh_btn = ttk.Button(
+            left, text="⟳ Aktualisieren", command=self.refresh
+        )
+        self.refresh_btn.pack(side="left", padx=(6, 0))
+
+        right = ttk.Frame(footer)
+        right.grid(row=1, column=1, sticky="e")
+        ttk.Button(right, text="Schließen", command=self.close).pack(side="left")
+
+        actions = ttk.Frame(footer)
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.start_btn = ttk.Button(
+            actions, text="▶ Start", command=lambda: self._on_action("start")
+        )
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(
+            actions, text="■ Stop", command=lambda: self._on_action("stop")
+        )
+        self.stop_btn.pack(side="left", padx=(6, 0))
+        self.restart_btn = ttk.Button(
+            actions, text="⟳ Neustart", command=lambda: self._on_action("restart")
+        )
+        self.restart_btn.pack(side="left", padx=(6, 0))
+        self.logs_btn = ttk.Button(actions, text="Logs…", command=self._on_logs)
+        self.logs_btn.pack(side="left", padx=(16, 0))
+        self.ssh_btn = ttk.Button(
+            actions, text="SSH-Befehl kopieren", command=self._on_ssh
+        )
+        self.ssh_btn.pack(side="left", padx=(6, 0))
+        self.delete_btn = ttk.Button(
+            actions,
+            text="Löschen…",
+            style="Danger.TButton",
+            command=lambda: self._on_action("delete"),
+        )
+        self.delete_btn.pack(side="right")
+
+        self.win.grab_set()
+        self.win.after(100, self._poll_queue)
+        self.refresh()
+
+    def _clear_list(self) -> None:
+        for child in self.inner.winfo_children():
+            child.destroy()
+
+    def _show_loading(self) -> None:
+        self._pods = []
+        self._vars.clear()
+        self._clear_list()
+        ttk.Label(
+            self.inner,
+            text="Lade Pods von Runpod …",
+            style="Dim.TLabel",
+        ).pack(anchor="w", padx=12, pady=18)
+
+    def _show_error(self, message: str) -> None:
+        self._pods = []
+        self._vars.clear()
+        self._clear_list()
+        ttk.Label(
+            self.inner,
+            text=f"Fehler beim Laden der Pods:\n{message}",
+            style="Error.TLabel",
+            justify="left",
+            wraplength=780,
+        ).pack(anchor="w", padx=12, pady=18)
+        self.summary_label.configure(
+            style="Error.TLabel", text="Pods konnten nicht geladen werden."
+        )
+
+    def refresh(self) -> None:
+        if self._closed or self._loading:
+            return
+        self._loading = True
+        self._show_loading()
+        self.summary_label.configure(style="Dim.TLabel", text="Lade Pods …")
+        self._update_controls()
+
+        def worker() -> None:
+            try:
+                pods = fetch_pods()
+            except Exception as err:  # noqa: BLE001
+                self._queue.put(("error", str(err)))
+            else:
+                self._queue.put(("ok", pods))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _poll_queue(self) -> None:
+        if self._closed:
+            return
+        try:
+            while True:
+                kind, payload = self._queue.get_nowait()
+                if kind in ("ok", "error"):
+                    self._loading = False
+                if kind == "ok":
+                    self._populate(list(payload))  # type: ignore[arg-type]
+                elif kind == "error":
+                    self._show_error(str(payload))
+                elif kind == "logs":
+                    title, text = payload  # type: ignore[misc]
+                    self.app._show_instructions(str(title), str(text))
+                    self.summary_label.configure(style="Dim.TLabel", text="")
+                self._update_controls()
+        except queue.Empty:
+            pass
+        if not self._closed:
+            self.win.after(100, self._poll_queue)
+
+    def _populate(self, pods: list[PodInfo]) -> None:
+        self._pods = pods
+        self._vars.clear()
+        self._clear_list()
+        if not pods:
+            ttk.Label(
+                self.inner,
+                text="Keine Pods im Account gefunden.",
+                style="Dim.TLabel",
+            ).pack(anchor="w", padx=12, pady=18)
+            self._on_selection_change()
+            return
+        ordered = sorted(
+            pods,
+            key=lambda p: (0 if _pod_is_active(p) else 1, p.name.lower(), p.id),
+        )
+        for pod in ordered:
+            var = tk.BooleanVar(value=False)
+            self._vars[pod.id] = var
+            card = ttk.Frame(self.inner, padding=(8, 6), relief="solid", borderwidth=1)
+            card.pack(fill="x", padx=4, pady=4)
+            card.columnconfigure(1, weight=1)
+            cb = ttk.Checkbutton(card, variable=var, command=self._on_selection_change)
+            cb.grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, 10))
+            name_label = ttk.Label(
+                card, text=pod.name, font=(self.app.font_family, 10, "bold")
+            )
+            name_label.grid(row=0, column=1, sticky="w")
+            state = pod.runtime_status or pod.desired_status or "—"
+            if pod.desired_status:
+                state += f" / {pod.desired_status}"
+            meta_parts = [f"ID {pod.id}", f"Status {state}"]
+            if pod.gpu_id:
+                meta_parts.append(pod.gpu_id)
+            if pod.cost_per_hr:
+                meta_parts.append(f"${pod.cost_per_hr:.2f}/h")
+            profile = profile_for_pod(pod, self.app.all_profiles)
+            if profile is not None:
+                meta_parts.append(f"Profil {profile.key} ({profile.engine})")
+            else:
+                meta_parts.append("fremder Pod")
+            meta_label = ttk.Label(
+                card, text="  ·  ".join(meta_parts), style="Dim.TLabel"
+            )
+            meta_label.grid(row=1, column=1, sticky="w")
+
+            def toggle(_event=None, variable=var) -> None:
+                variable.set(not variable.get())
+                self._on_selection_change()
+
+            for widget in (card, name_label, meta_label):
+                widget.bind("<Button-1>", toggle)
+        self._on_selection_change()
+
+    def _selected_pods(self) -> list[PodInfo]:
+        return [
+            pod
+            for pod in self._pods
+            if self._vars.get(pod.id) is not None and self._vars[pod.id].get()
+        ]
+
+    def _select_all(self) -> None:
+        for var in self._vars.values():
+            var.set(True)
+        self._on_selection_change()
+
+    def _clear_selection(self) -> None:
+        for var in self._vars.values():
+            var.set(False)
+        self._on_selection_change()
+
+    def _update_controls(self) -> None:
+        selected = self._selected_pods()
+        has_pods = bool(self._pods) and not self._loading
+        for button in (self.select_all_btn, self.clear_btn):
+            button.configure(state="normal" if has_pods else "disabled")
+        self.refresh_btn.configure(state="disabled" if self._loading else "normal")
+        all_stopped = bool(selected) and all(
+            p.desired_status.strip().upper() in ("EXITED", "STOPPED", "TERMINATED")
+            for p in selected
+        )
+        all_running = bool(selected) and all(
+            p.desired_status.strip().upper() == "RUNNING" for p in selected
+        )
+        self.start_btn.configure(state="normal" if all_stopped else "disabled")
+        self.stop_btn.configure(state="normal" if all_running else "disabled")
+        self.restart_btn.configure(state="normal" if all_running else "disabled")
+        self.delete_btn.configure(
+            state="normal" if selected and not self._loading else "disabled"
+        )
+        single = len(selected) == 1 and not self._loading
+        self.logs_btn.configure(state="normal" if single else "disabled")
+        self.ssh_btn.configure(state="normal" if single else "disabled")
+
+    def _on_selection_change(self) -> None:
+        selected = self._selected_pods()
+        if not self._loading:
+            self.summary_label.configure(
+                style="Dim.TLabel",
+                text=f"{len(self._pods)} Pod(s) · {len(selected)} ausgewählt",
+            )
+        self._update_controls()
+
+    def _on_action(self, action: str) -> None:
+        selected = self._selected_pods()
+        if not selected or self._loading:
+            return
+        if action == "delete":
+            lines = [
+                f"  • {p.name} ({p.id}) — {p.runtime_status or p.desired_status or '—'}"
+                for p in selected
+            ]
+            notes = []
+            for pod in selected:
+                profile = profile_for_pod(pod, self.app.all_profiles)
+                if profile is not None:
+                    notes.append(f"  {pod.name}: Profil {profile.key} ({profile.engine})")
+            text = (
+                "Diese Pods werden gelöscht (Volume bleibt erhalten):\n\n"
+                + "\n".join(lines)
+                + "\n\n"
+            )
+            if notes:
+                text += "Achtung, laufende Deployment-Pods:\n" + "\n".join(notes) + "\n\n"
+            text += "Wirklich löschen?"
+            if not messagebox.askyesno(
+                "Pods löschen", text, parent=self.win, icon="warning"
+            ):
+                return
+        self.close()
+        self.app.start_pod_action(action, selected)
+
+    def _on_logs(self) -> None:
+        selected = self._selected_pods()
+        if len(selected) != 1:
+            return
+        pod = selected[0]
+        self.summary_label.configure(
+            style="Dim.TLabel", text=f"Lade Logs von {pod.name} …"
+        )
+
+        def worker() -> None:
+            try:
+                result = subprocess.run(
+                    [resolve_runpodctl(), "pod", "logs", pod.id],
+                    cwd=str(REPO),
+                    env=build_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                text = (result.stdout or "") + (
+                    ("\n--- stderr ---\n" + result.stderr) if result.stderr else ""
+                )
+                lines = text.splitlines()
+                if len(lines) > 400:
+                    lines = lines[-400:]
+                text = "\n".join(lines) or "(keine Ausgabe)"
+            except Exception as err:  # noqa: BLE001
+                text = f"Logs nicht abrufbar: {err}"
+            self._queue.put(("logs", (f"Logs — {pod.name} ({pod.id})", text)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ssh(self) -> None:
+        selected = self._selected_pods()
+        if len(selected) != 1:
+            return
+        pod = selected[0]
+        try:
+            result = subprocess.run(
+                [resolve_runpodctl(), "ssh", "info", pod.id, "-o", "json"],
+                cwd=str(REPO),
+                env=build_env(),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            info = json.loads(result.stdout) if result.returncode == 0 else {}
+        except Exception as err:  # noqa: BLE001
+            info = {}
+            self.summary_label.configure(
+                style="Error.TLabel", text=f"SSH-Info fehlgeschlagen: {err}"
+            )
+            return
+        command = info.get("ssh_command") or ""
+        if not command and info.get("ip") and info.get("port"):
+            key = (info.get("ssh_key") or {}).get("path") or "~/.runpod/ssh/runpodctl-ssh-key"
+            command = f"ssh -i {key} root@{info['ip']} -p {info['port']}"
+        if not command:
+            self.summary_label.configure(
+                style="Error.TLabel", text="Keine SSH-Info für diesen Pod verfügbar"
+            )
+            return
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(command)
+            self.summary_label.configure(
+                style="Dim.TLabel", text=f"SSH-Befehl kopiert: {command}"
+            )
+        except tk.TclError as err:
+            self.summary_label.configure(
+                style="Error.TLabel", text=f"Kopieren fehlgeschlagen: {err} — {command}"
+            )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        self.win.destroy()
 
 
 class VolumeDeleteDialog:
@@ -2452,8 +3139,8 @@ def desktop_entry_text(repo: Path = REPO) -> str:
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Version=1.0\n"
-        "Name=runpod-llm Cockpit\n"
-        "Comment=Runpod-LLM-Deployments starten, beobachten und stoppen\n"
+        "Name=Runpod Cockpit\n"
+        "Comment=Runpod-Deployments (LLM, ComfyUI, …) starten, beobachten und stoppen\n"
         f"Exec={exec_line}\n"
         f"Path={repo}\n"
         f"Icon={icon_value}\n"

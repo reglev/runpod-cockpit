@@ -5,8 +5,27 @@ Runpod-Deployments. Es steuert die Projekte über deren vorhandene Skripte
 (`up.sh`, `status.sh`, `down.sh`) und bietet eine klare Statuszeile,
 Kontostand/Usage, Volume-Verwaltung und automatische Problemlösung.
 
-Aktuell werden die Profile des LLM-Projekts (`../runpod-llm`) gesteuert; die
-Erweiterung auf weitere Runpod-Projekte (z. B. ComfyUI) folgt.
+Das Cockpit steuert mehrere Runpod-Projekte über deren vorhandene Skripte
+(`up.sh`, `status.sh`, `down.sh`) und bietet eine klare Statuszeile,
+Kontostand/Usage, Volume-Verwaltung und automatische Problemlösung.
+
+Standardmäßig erkannt:
+
+| Gruppe | Projekt-Root | Profile |
+|---|---|---|
+| `LLM Profile` | `../runpod-llm` | `conf/*/config.env` + `config.env` |
+| `ComfyUI Profile` | `../runpod/comfyui` | `conf/*/config.env` |
+
+Weitere Projekte per Umgebungsvariable:
+
+```bash
+RUNPOD_COCKPIT_PROJECTS="Mein Projekt=/pfad/zum/projekt;Anderes=/pfad2" ./cockpit.py
+```
+
+Jedes Projekt braucht `up.sh`, `status.sh`, `down.sh` und `conf/<profil>/config.env`
+(oder `config.env` im Root). Die Profilauswahl erfolgt oben über **Gruppe** und
+**Profil**; jede Gruppe merkt sich ihr zuletzt gewähltes Profil. Vorauswahl kommt
+aus dem `.active-conf` des jeweiligen Projekts.
 
 ## Aufruf
 
@@ -24,8 +43,10 @@ Benötigt Python 3 mit `tkinter` (CachyOS/Arch: `python-tk` bzw. `tk`) und
   - grün: `POD und Tunnel laufen — <profil> (<engine>)` bzw. `POD und Server
     laufen` bei Ollama/Proxy; Button deaktiviert („Alles bereit“)
   - orange: `POD läuft, Tunnel fehlt`, `POD läuft, Server/API antwortet nicht`,
-    `POD läuft, Volume voll` oder anderes Profil auf demselben Volume — mit
-    Button **„Problem beheben“**
+    `POD läuft, Volume voll` — jeweils mit Button **„Problem beheben“**
+  - blau (`info`): ein anderes Profil läuft bereits (`Aktiver POD: … ·
+    ausgewählt: …`) — Button **„Zum aktiven Profil wechseln“** wechselt direkt
+    auf das laufende Profil, ohne etwas zu starten oder zu löschen
   - neutral: `Kein POD aktiv` mit Button **„Starten“**
 - **Problem beheben** wählt automatisch die passende Aktion: Tunnel starten
   (`--tunnel-only`), `up.sh`-Reparaturlauf (inkl. GPU-Retry), Profilwechsel
@@ -33,14 +54,26 @@ Benötigt Python 3 mit `tkinter` (CachyOS/Arch: `python-tk` bzw. `tk`) und
 - **Credits-/Usage-Zeile**: eigener Hintergrund-Thread alle 60 s —
   `runpodctl user` (Credits, Verbrauch $/h, Spend-Limit) und
   `runpodctl billing pods --pod-id …` für alle aktiven Pods.
-- **Profilauswahl** aus `conf/*/config.env` + Root-`config.env`, vorausgewählt
-  nach `.active-conf`; Engine-Badge (`Strata`, `llama.cpp`, `vLLM`, `Ollama`,
-  `ComfyUI`).
-- **Profil umbenennen** (`conf/<name>/`, passt `.active-conf` an).
+- **Gruppe + Profil** oben: Gruppen wie `LLM Profile` und `ComfyUI Profile`,
+  darunter die Profile der gewählten Gruppe. Engine-Badge (`Strata`,
+  `llama.cpp`, `vLLM`, `Ollama`, `ComfyUI`). Die Info-Zeile zeigt Pod, GPU,
+  Volume, Größe, DC und ggf. die OpenCode-URL.
+- **Profil umbenennen** (`conf/<name>/` im jeweiligen Projekt, passt dessen
+  `.active-conf` an).
 - **Starten / Stoppen / Status**: rufen `up.sh`/`down.sh`/`status.sh --conf
-  <profil>` auf. „Starten“ ist bei grünem Status deaktiviert (`✓ Läuft bereits`).
-- **Volumes…**: alle Network Volumes des Accounts; **vergrößern** (nur größer,
-  mit Kostenanzeige) oder **löschen** (mit doppelter Bestätigung).
+  <profil>` im Projekt-Root des Profils auf. „Starten“ ist bei grünem Status
+  deaktiviert (`✓ Läuft bereits`). ComfyUI-Status wird auf dieselben
+  Bereitschaftsfelder normalisiert (kein Tunnel nötig → `POD und Server laufen`).
+  Bei LLM-Profilen mit `INPLACE_SWITCH=1` kann „Starten“ den laufenden Pod
+  eines anderen Profils auf demselben Volume übernehmen und die Engine im
+  selben Pod tauschen (kein Pod-Neuaufbau, kein GPU-Stock-Risiko); das Cockpit
+  fragt vorher nach.
+- **Volumes…**: alle Network Volumes des Accounts inkl. der Profile **aller
+  Gruppen**; **vergrößern** (nur größer, mit Kostenanzeige) oder **löschen**
+  (mit doppelter Bestätigung).
+- **Pods…**: alle Pods des Accounts (auch gestoppte) mit Status, GPU, Kosten/h
+  und Profilzuordnung; **Start / Stop / Neustart / Löschen** (mit Bestätigung),
+  **Logs…** (letzte Zeilen) und **SSH-Befehl kopieren**.
 - **Log-Bereich** mit Live-Ausgabe aller Aufrufe; Aktionen sind serialisiert.
 
 ## Tests

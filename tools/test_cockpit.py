@@ -373,8 +373,45 @@ class CockpitActivePodTests(unittest.TestCase):
         state, text, action, conflict = cockpit.derive_cockpit_status(
             pods, profiles, "qwen38-strata", {}
         )
-        self.assertEqual((state, action, conflict), ("orange", "mismatch", "qwen38-flash-next"))
-        self.assertIn("qwen38-flash-next", text)
+        self.assertEqual((state, action), ("info", "mismatch"))
+        self.assertIsNotNone(conflict)
+        self.assertEqual(conflict.key, "qwen38-flash-next")
+        self.assertIn("Aktiver POD", text)
+
+    def test_resolve_start_conflict_and_inplace_alias(self) -> None:
+        def profile(key, engine, pod_name, group, inplace, names=()):
+            return cockpit.Profile(
+                key=key,
+                path=Path("/x/config.env"),
+                engine=engine,
+                pod_name=pod_name,
+                gpu="",
+                volume="vol",
+                volume_size="",
+                data_center="",
+                opencode_url="",
+                group=group,
+                root=Path("/x"),
+                inplace_switch=inplace,
+                inplace_pod_names=names,
+            )
+
+        names = ("p-llama", "p-strata")
+        llama = profile("llama", "llama.cpp", "p-llama", "LLM Profile", True, names)
+        strata = profile("strata", "Strata", "p-strata", "LLM Profile", True, names)
+        comfy = profile("comfy", "ComfyUI", "p-comfy", "ComfyUI Profile", False)
+        self.assertEqual(cockpit.resolve_start_conflict(llama, strata), "inplace")
+        self.assertEqual(cockpit.resolve_start_conflict(llama, comfy), "other")
+        self.assertEqual(cockpit.resolve_start_conflict(llama, llama), "none")
+        # Alias-Zuordnung, exakter Name hat Vorrang
+        pod = cockpit.PodInfo(
+            id="p1",
+            name="p-strata",
+            desired_status="RUNNING",
+            runtime_status="running",
+            volume_id="",
+        )
+        self.assertEqual(cockpit.profile_for_pod(pod, [llama, strata]), strata)
 
     def test_parse_readiness_ready_and_not_ready(self) -> None:
         ready = (
@@ -417,6 +454,99 @@ class CockpitActivePodTests(unittest.TestCase):
         self.assertEqual(level, "warn")
         self.assertIsNone(switch_key)
         self.assertIn("fremder Pod fremd-pod", text)
+
+
+class CockpitMultiProjectTests(unittest.TestCase):
+    def _tree(self, tmp: Path) -> Path:
+        cockpit_root = tmp / "runpod-cockpit"
+        llm = tmp / "runpod-llm"
+        comfy = tmp / "runpod" / "comfyui"
+        for path in (cockpit_root, llm / "conf" / "a", comfy / "conf" / "4090"):
+            path.mkdir(parents=True)
+        (llm / "up.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (llm / "conf" / "a" / "config.env").write_text(
+            'POD_NAME="p-llm"\nLLAMACPP_PORT=8080\nVOLUME_NAME="vol-llm"\nINPLACE_SWITCH=1\n',
+            encoding="utf-8",
+        )
+        (llm / ".active-conf").write_text("conf/a/config.env\n", encoding="utf-8")
+        (comfy / "up.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (comfy / "conf" / "4090" / "config.env").write_text(
+            'POD_NAME="comfyui-prebuilt"\nCOMFYUI_PORT=8188\nVOLUME_NAME="comfy-vol"\n',
+            encoding="utf-8",
+        )
+        (comfy / ".active-conf").write_text("conf/4090/config.env\n", encoding="utf-8")
+        return cockpit_root
+
+    def test_discover_all_projects_and_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._tree(Path(tmp))
+            profiles = cockpit.discover_profiles(root, all_projects=True)
+        groups = [p.group for p in profiles]
+        self.assertEqual(groups, ["LLM Profile", "ComfyUI Profile"])
+        by_key = {p.key: p for p in profiles}
+        self.assertEqual(by_key["4090"].engine, "ComfyUI")
+        self.assertEqual(by_key["4090"].root.name, "comfyui")
+        self.assertEqual(by_key["a"].engine, "llama.cpp")
+        self.assertEqual(by_key["a"].root.name, "runpod-llm")
+        self.assertTrue(by_key["a"].inplace_switch)
+        self.assertFalse(by_key["4090"].inplace_switch)
+
+    def test_default_profile_per_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._tree(Path(tmp))
+            profiles = cockpit.discover_profiles(root, all_projects=True)
+            llm = [p for p in profiles if p.group == "LLM Profile"]
+            comfy = [p for p in profiles if p.group == "ComfyUI Profile"]
+            llm_key = cockpit.default_profile_key(llm, llm[0].root, group="LLM Profile")
+            comfy_key = cockpit.default_profile_key(
+                comfy, comfy[0].root, group="ComfyUI Profile"
+            )
+        self.assertEqual(llm_key, "a")
+        self.assertEqual(comfy_key, "4090")
+
+    def test_normalize_comfy_status_ready_and_stopped(self) -> None:
+        profile = cockpit.Profile(
+            key="4090",
+            path=Path("/x/config.env"),
+            engine="ComfyUI",
+            pod_name="comfyui-prebuilt",
+            gpu="",
+            volume="comfy-vol",
+            volume_size="",
+            data_center="",
+            opencode_url="",
+            group="ComfyUI Profile",
+            root=Path("/x"),
+        )
+        ready_text = (
+            "Volume (comfy-vol): v1\n"
+            "Pod (comfyui-prebuilt): p1   runtimeStatus=running\n"
+            "ComfyUI: erreichbar unter https://p1-8188.proxy.runpod.net\n"
+        )
+        fields = cockpit.normalize_readiness(profile, ready_text)
+        self.assertTrue(fields["Gesamtstatus"].startswith("BEREIT"))
+        self.assertTrue(fields["Tunnel-Bereitschaft"].startswith("NICHT NÖTIG"))
+
+        pods = [
+            cockpit.PodInfo(
+                id="p1",
+                name="comfyui-prebuilt",
+                desired_status="RUNNING",
+                runtime_status="running",
+                volume_id="vol-comfy",
+            )
+        ]
+        state, text, action, _ = cockpit.derive_cockpit_status(
+            pods, [profile], "4090", fields
+        )
+        self.assertEqual((state, action), ("green", None))
+        self.assertIn("POD und Server laufen", text)
+
+        stopped = cockpit.normalize_readiness(
+            profile, "Pod (comfyui-prebuilt): p1   runtimeStatus=exited\n"
+        )
+        self.assertIn("Pod nicht aktiv", stopped["Pod-Bereitschaft"])
+        self.assertTrue(stopped["Gesamtstatus"].startswith("NICHT BEREIT"))
 
 
 class CockpitUsageTests(unittest.TestCase):
