@@ -95,6 +95,8 @@ class PodInfo:
     desired_status: str
     runtime_status: str
     volume_id: str
+    gpu_id: str = ""
+    cost_per_hr: float = 0.0
 
 
 def _strip_config_value(raw: str) -> str:
@@ -405,6 +407,10 @@ def parse_pods_json(text: str) -> list[PodInfo]:
         pod_id = str(item.get("id") or "").strip()
         if not pod_id:
             continue
+        try:
+            cost_per_hr = float(item.get("costPerHr") or 0)
+        except (TypeError, ValueError):
+            cost_per_hr = 0.0
         pods.append(
             PodInfo(
                 id=pod_id,
@@ -412,6 +418,8 @@ def parse_pods_json(text: str) -> list[PodInfo]:
                 desired_status=str(item.get("desiredStatus") or ""),
                 runtime_status=str(item.get("runtimeStatus") or ""),
                 volume_id=str(item.get("networkVolumeId") or ""),
+                gpu_id=str(item.get("gpuId") or item.get("imageName") or ""),
+                cost_per_hr=cost_per_hr,
             )
         )
     return pods
@@ -1207,6 +1215,12 @@ class CockpitApp:
             command=self.on_volumes,
         )
         self.destroy_btn.pack(side="left", padx=(6, 0))
+        self.pods_btn = ttk.Button(
+            actions,
+            text="Pods…",
+            command=self.on_pods,
+        )
+        self.pods_btn.pack(side="left", padx=(6, 0))
 
         self.cancel_btn = ttk.Button(
             actions, text="Aktion abbrechen", command=self.on_cancel, state="disabled"
@@ -1538,6 +1552,7 @@ class CockpitApp:
         self.stop_btn.configure(state=state)
         self.rename_btn.configure(state=state)
         self.destroy_btn.configure(state="normal" if not self.busy else "disabled")
+        self.pods_btn.configure(state="normal" if not self.busy else "disabled")
         self.status_btn.configure(
             state="normal" if has_profile and not self.busy and not self.status_inflight else "disabled"
         )
@@ -2068,6 +2083,72 @@ class CockpitApp:
             }
         )
 
+    def on_pods(self) -> None:
+        if self.busy:
+            return
+        PodDialog(self)
+
+    def start_pod_action(self, action: str, pods: list[PodInfo]) -> None:
+        if self.busy or not pods:
+            return
+        verbs = {
+            "start": ("start", "Starte"),
+            "stop": ("stop", "Stoppe"),
+            "restart": ("restart", "Starte neu"),
+            "delete": ("delete", "Lösche"),
+        }
+        if action not in verbs:
+            return
+        subcmd, verb = verbs[action]
+        names = ", ".join(f"{p.name} ({p.id})" for p in pods)
+        self._begin_action(f"{verb} {len(pods)} Pod(s) …")
+        self._append_log(f"=== Pods {subcmd}: {names} ===")
+
+        def worker() -> None:
+            failures: list[str] = []
+            for pod in pods:
+                if self.cancel_event.is_set():
+                    break
+                self.events.put(("state", f"{verb} Pod {pod.name} ({pod.id}) …"))
+                rc, _out = self._run_command(
+                    [
+                        resolve_runpodctl(),
+                        "pod",
+                        subcmd,
+                        pod.id,
+                        "-o",
+                        "json",
+                    ]
+                )
+                if rc == 0:
+                    self.events.put(("log", f"Pod {subcmd}: {pod.name} ({pod.id}) ok"))
+                else:
+                    failures.append(f"{pod.name} ({pod.id}): Exit {rc}")
+                    self.events.put(
+                        ("log", f"FEHLER: Pod {pod.name} ({pod.id}) {subcmd} — Exit {rc}")
+                    )
+            if self.cancel_event.is_set():
+                self.events.put(("log", f"!! Pod-Aktion '{subcmd}' abgebrochen."))
+                self.events.put(("action_done", f"pod_{action}", False, "abgebrochen"))
+                return
+            ok = not failures
+            self.events.put(
+                (
+                    "log",
+                    f"=== Pods {subcmd} {'erledigt' if ok else 'mit Fehlern'}: {names} ===",
+                )
+            )
+            self.events.put(
+                (
+                    "action_done",
+                    f"pod_{action}",
+                    ok,
+                    "erfolgreich" if ok else "; ".join(failures),
+                )
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def on_volumes(self) -> None:
         if self.busy:
             return
@@ -2246,6 +2327,12 @@ class CockpitApp:
                         self.state_var.set(f"Volume vergrößert auf {info} GB — Status wird aktualisiert")
                     elif action == "grow_volume" and not ok:
                         self.state_var.set(f"Volume-Vergrößerung fehlgeschlagen ({info})")
+                    elif action.startswith("pod_") and ok:
+                        self.state_var.set(
+                            "Pod-Aktion erledigt — Status wird aktualisiert"
+                        )
+                    elif action.startswith("pod_") and not ok:
+                        self.state_var.set(f"Pod-Aktion fehlgeschlagen ({info})")
                     elif info == "abgebrochen":
                         self.state_var.set("Aktion abgebrochen")
                     else:
@@ -2280,6 +2367,414 @@ class CockpitApp:
         self._usage_stop.set()
         self._terminate_current()
         self.root.destroy()
+
+
+class PodDialog:
+    """Listet alle Pods des Accounts und erlaubt Start/Stop/Restart/Löschen/Logs/SSH."""
+
+    def __init__(self, app: CockpitApp) -> None:
+        self.app = app
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Pods — Runpod")
+        self.win.geometry("930x620")
+        self.win.minsize(760, 500)
+        self.win.configure(bg=app.bg_color)
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.columnconfigure(0, weight=1)
+        self.win.rowconfigure(1, weight=1)
+        self._closed = False
+        self._loading = False
+        self._queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self._pods: list[PodInfo] = []
+        self._vars: dict[str, tk.BooleanVar] = {}
+
+        head = ttk.Frame(self.win, padding=(14, 12, 14, 6))
+        head.grid(row=0, column=0, sticky="ew")
+        ttk.Label(
+            head,
+            text="Pods",
+            font=(app.font_family, 13, "bold"),
+        ).pack(anchor="w")
+        ttk.Label(
+            head,
+            text=(
+                "Alle Pods des Runpod-Accounts (auch gestoppte). Auswahl per Checkbox; "
+                "Aktionen wirken auf die ausgewählten Pods. Löschen ist unwiderruflich."
+            ),
+            style="Dim.TLabel",
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        list_frame = ttk.LabelFrame(self.win, text="Pods", padding=8)
+        list_frame.grid(row=1, column=0, sticky="nsew", padx=14)
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(
+            list_frame, highlightthickness=0, background=app.bg_color
+        )
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.canvas.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.inner = ttk.Frame(self.canvas)
+        self._inner_window = self.canvas.create_window(
+            (0, 0), window=self.inner, anchor="nw"
+        )
+        self.inner.bind(
+            "<Configure>",
+            lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        )
+        self.canvas.bind(
+            "<Configure>",
+            lambda e: self.canvas.itemconfigure(self._inner_window, width=e.width),
+        )
+
+        footer = ttk.Frame(self.win, padding=(14, 8, 14, 12))
+        footer.grid(row=2, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        self.summary_label = ttk.Label(
+            footer, text="", style="Dim.TLabel", anchor="w"
+        )
+        self.summary_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+
+        left = ttk.Frame(footer)
+        left.grid(row=1, column=0, sticky="w")
+        self.select_all_btn = ttk.Button(
+            left, text="Alle auswählen", command=self._select_all
+        )
+        self.select_all_btn.pack(side="left")
+        self.clear_btn = ttk.Button(
+            left, text="Auswahl aufheben", command=self._clear_selection
+        )
+        self.clear_btn.pack(side="left", padx=(6, 0))
+        self.refresh_btn = ttk.Button(
+            left, text="⟳ Aktualisieren", command=self.refresh
+        )
+        self.refresh_btn.pack(side="left", padx=(6, 0))
+
+        right = ttk.Frame(footer)
+        right.grid(row=1, column=1, sticky="e")
+        ttk.Button(right, text="Schließen", command=self.close).pack(side="left")
+
+        actions = ttk.Frame(footer)
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.start_btn = ttk.Button(
+            actions, text="▶ Start", command=lambda: self._on_action("start")
+        )
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(
+            actions, text="■ Stop", command=lambda: self._on_action("stop")
+        )
+        self.stop_btn.pack(side="left", padx=(6, 0))
+        self.restart_btn = ttk.Button(
+            actions, text="⟳ Neustart", command=lambda: self._on_action("restart")
+        )
+        self.restart_btn.pack(side="left", padx=(6, 0))
+        self.logs_btn = ttk.Button(actions, text="Logs…", command=self._on_logs)
+        self.logs_btn.pack(side="left", padx=(16, 0))
+        self.ssh_btn = ttk.Button(
+            actions, text="SSH-Befehl kopieren", command=self._on_ssh
+        )
+        self.ssh_btn.pack(side="left", padx=(6, 0))
+        self.delete_btn = ttk.Button(
+            actions,
+            text="Löschen…",
+            style="Danger.TButton",
+            command=lambda: self._on_action("delete"),
+        )
+        self.delete_btn.pack(side="right")
+
+        self.win.grab_set()
+        self.win.after(100, self._poll_queue)
+        self.refresh()
+
+    def _clear_list(self) -> None:
+        for child in self.inner.winfo_children():
+            child.destroy()
+
+    def _show_loading(self) -> None:
+        self._pods = []
+        self._vars.clear()
+        self._clear_list()
+        ttk.Label(
+            self.inner,
+            text="Lade Pods von Runpod …",
+            style="Dim.TLabel",
+        ).pack(anchor="w", padx=12, pady=18)
+
+    def _show_error(self, message: str) -> None:
+        self._pods = []
+        self._vars.clear()
+        self._clear_list()
+        ttk.Label(
+            self.inner,
+            text=f"Fehler beim Laden der Pods:\n{message}",
+            style="Error.TLabel",
+            justify="left",
+            wraplength=780,
+        ).pack(anchor="w", padx=12, pady=18)
+        self.summary_label.configure(
+            style="Error.TLabel", text="Pods konnten nicht geladen werden."
+        )
+
+    def refresh(self) -> None:
+        if self._closed or self._loading:
+            return
+        self._loading = True
+        self._show_loading()
+        self.summary_label.configure(style="Dim.TLabel", text="Lade Pods …")
+        self._update_controls()
+
+        def worker() -> None:
+            try:
+                pods = fetch_pods()
+            except Exception as err:  # noqa: BLE001
+                self._queue.put(("error", str(err)))
+            else:
+                self._queue.put(("ok", pods))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _poll_queue(self) -> None:
+        if self._closed:
+            return
+        try:
+            while True:
+                kind, payload = self._queue.get_nowait()
+                if kind in ("ok", "error"):
+                    self._loading = False
+                if kind == "ok":
+                    self._populate(list(payload))  # type: ignore[arg-type]
+                elif kind == "error":
+                    self._show_error(str(payload))
+                elif kind == "logs":
+                    title, text = payload  # type: ignore[misc]
+                    self.app._show_instructions(str(title), str(text))
+                    self.summary_label.configure(style="Dim.TLabel", text="")
+                self._update_controls()
+        except queue.Empty:
+            pass
+        if not self._closed:
+            self.win.after(100, self._poll_queue)
+
+    def _populate(self, pods: list[PodInfo]) -> None:
+        self._pods = pods
+        self._vars.clear()
+        self._clear_list()
+        if not pods:
+            ttk.Label(
+                self.inner,
+                text="Keine Pods im Account gefunden.",
+                style="Dim.TLabel",
+            ).pack(anchor="w", padx=12, pady=18)
+            self._on_selection_change()
+            return
+        ordered = sorted(
+            pods,
+            key=lambda p: (0 if _pod_is_active(p) else 1, p.name.lower(), p.id),
+        )
+        for pod in ordered:
+            var = tk.BooleanVar(value=False)
+            self._vars[pod.id] = var
+            card = ttk.Frame(self.inner, padding=(8, 6), relief="solid", borderwidth=1)
+            card.pack(fill="x", padx=4, pady=4)
+            card.columnconfigure(1, weight=1)
+            cb = ttk.Checkbutton(card, variable=var, command=self._on_selection_change)
+            cb.grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, 10))
+            name_label = ttk.Label(
+                card, text=pod.name, font=(self.app.font_family, 10, "bold")
+            )
+            name_label.grid(row=0, column=1, sticky="w")
+            state = pod.runtime_status or pod.desired_status or "—"
+            if pod.desired_status:
+                state += f" / {pod.desired_status}"
+            meta_parts = [f"ID {pod.id}", f"Status {state}"]
+            if pod.gpu_id:
+                meta_parts.append(pod.gpu_id)
+            if pod.cost_per_hr:
+                meta_parts.append(f"${pod.cost_per_hr:.2f}/h")
+            profile = profile_for_pod(pod, self.app.all_profiles)
+            if profile is not None:
+                meta_parts.append(f"Profil {profile.key} ({profile.engine})")
+            else:
+                meta_parts.append("fremder Pod")
+            meta_label = ttk.Label(
+                card, text="  ·  ".join(meta_parts), style="Dim.TLabel"
+            )
+            meta_label.grid(row=1, column=1, sticky="w")
+
+            def toggle(_event=None, variable=var) -> None:
+                variable.set(not variable.get())
+                self._on_selection_change()
+
+            for widget in (card, name_label, meta_label):
+                widget.bind("<Button-1>", toggle)
+        self._on_selection_change()
+
+    def _selected_pods(self) -> list[PodInfo]:
+        return [
+            pod
+            for pod in self._pods
+            if self._vars.get(pod.id) is not None and self._vars[pod.id].get()
+        ]
+
+    def _select_all(self) -> None:
+        for var in self._vars.values():
+            var.set(True)
+        self._on_selection_change()
+
+    def _clear_selection(self) -> None:
+        for var in self._vars.values():
+            var.set(False)
+        self._on_selection_change()
+
+    def _update_controls(self) -> None:
+        selected = self._selected_pods()
+        has_pods = bool(self._pods) and not self._loading
+        for button in (self.select_all_btn, self.clear_btn):
+            button.configure(state="normal" if has_pods else "disabled")
+        self.refresh_btn.configure(state="disabled" if self._loading else "normal")
+        all_stopped = bool(selected) and all(
+            p.desired_status.strip().upper() in ("EXITED", "STOPPED", "TERMINATED")
+            for p in selected
+        )
+        all_running = bool(selected) and all(
+            p.desired_status.strip().upper() == "RUNNING" for p in selected
+        )
+        self.start_btn.configure(state="normal" if all_stopped else "disabled")
+        self.stop_btn.configure(state="normal" if all_running else "disabled")
+        self.restart_btn.configure(state="normal" if all_running else "disabled")
+        self.delete_btn.configure(
+            state="normal" if selected and not self._loading else "disabled"
+        )
+        single = len(selected) == 1 and not self._loading
+        self.logs_btn.configure(state="normal" if single else "disabled")
+        self.ssh_btn.configure(state="normal" if single else "disabled")
+
+    def _on_selection_change(self) -> None:
+        selected = self._selected_pods()
+        if not self._loading:
+            self.summary_label.configure(
+                style="Dim.TLabel",
+                text=f"{len(self._pods)} Pod(s) · {len(selected)} ausgewählt",
+            )
+        self._update_controls()
+
+    def _on_action(self, action: str) -> None:
+        selected = self._selected_pods()
+        if not selected or self._loading:
+            return
+        if action == "delete":
+            lines = [
+                f"  • {p.name} ({p.id}) — {p.runtime_status or p.desired_status or '—'}"
+                for p in selected
+            ]
+            notes = []
+            for pod in selected:
+                profile = profile_for_pod(pod, self.app.all_profiles)
+                if profile is not None:
+                    notes.append(f"  {pod.name}: Profil {profile.key} ({profile.engine})")
+            text = (
+                "Diese Pods werden gelöscht (Volume bleibt erhalten):\n\n"
+                + "\n".join(lines)
+                + "\n\n"
+            )
+            if notes:
+                text += "Achtung, laufende Deployment-Pods:\n" + "\n".join(notes) + "\n\n"
+            text += "Wirklich löschen?"
+            if not messagebox.askyesno(
+                "Pods löschen", text, parent=self.win, icon="warning"
+            ):
+                return
+        self.close()
+        self.app.start_pod_action(action, selected)
+
+    def _on_logs(self) -> None:
+        selected = self._selected_pods()
+        if len(selected) != 1:
+            return
+        pod = selected[0]
+        self.summary_label.configure(
+            style="Dim.TLabel", text=f"Lade Logs von {pod.name} …"
+        )
+
+        def worker() -> None:
+            try:
+                result = subprocess.run(
+                    [resolve_runpodctl(), "pod", "logs", pod.id],
+                    cwd=str(REPO),
+                    env=build_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                text = (result.stdout or "") + (
+                    ("\n--- stderr ---\n" + result.stderr) if result.stderr else ""
+                )
+                lines = text.splitlines()
+                if len(lines) > 400:
+                    lines = lines[-400:]
+                text = "\n".join(lines) or "(keine Ausgabe)"
+            except Exception as err:  # noqa: BLE001
+                text = f"Logs nicht abrufbar: {err}"
+            self._queue.put(("logs", (f"Logs — {pod.name} ({pod.id})", text)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ssh(self) -> None:
+        selected = self._selected_pods()
+        if len(selected) != 1:
+            return
+        pod = selected[0]
+        try:
+            result = subprocess.run(
+                [resolve_runpodctl(), "ssh", "info", pod.id, "-o", "json"],
+                cwd=str(REPO),
+                env=build_env(),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            info = json.loads(result.stdout) if result.returncode == 0 else {}
+        except Exception as err:  # noqa: BLE001
+            info = {}
+            self.summary_label.configure(
+                style="Error.TLabel", text=f"SSH-Info fehlgeschlagen: {err}"
+            )
+            return
+        command = info.get("ssh_command") or ""
+        if not command and info.get("ip") and info.get("port"):
+            key = (info.get("ssh_key") or {}).get("path") or "~/.runpod/ssh/runpodctl-ssh-key"
+            command = f"ssh -i {key} root@{info['ip']} -p {info['port']}"
+        if not command:
+            self.summary_label.configure(
+                style="Error.TLabel", text="Keine SSH-Info für diesen Pod verfügbar"
+            )
+            return
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(command)
+            self.summary_label.configure(
+                style="Dim.TLabel", text=f"SSH-Befehl kopiert: {command}"
+            )
+        except tk.TclError as err:
+            self.summary_label.configure(
+                style="Error.TLabel", text=f"Kopieren fehlgeschlagen: {err} — {command}"
+            )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        self.win.destroy()
 
 
 class VolumeDeleteDialog:

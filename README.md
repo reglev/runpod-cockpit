@@ -71,6 +71,9 @@ Benötigt Python 3 mit `tkinter` (CachyOS/Arch: `python-tk` bzw. `tk`) und
 - **Volumes…**: alle Network Volumes des Accounts inkl. der Profile **aller
   Gruppen**; **vergrößern** (nur größer, mit Kostenanzeige) oder **löschen**
   (mit doppelter Bestätigung).
+- **Pods…**: alle Pods des Accounts (auch gestoppte) mit Status, GPU, Kosten/h
+  und Profilzuordnung; **Start / Stop / Neustart / Löschen** (mit Bestätigung),
+  **Logs…** (letzte Zeilen) und **SSH-Befehl kopieren**.
 - **Log-Bereich** mit Live-Ausgabe aller Aufrufe; Aktionen sind serialisiert.
 
 ## Tests
