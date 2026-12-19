@@ -171,22 +171,34 @@ def _profile_from_file(
 
 def project_roots(repo: Path = REPO) -> list[tuple[str, Path]]:
     """Alle bekannten Runpod-Projekte als (Gruppenname, Projekt-Root)."""
-    roots: list[tuple[str, Path]] = [("LLM Profile", repo)]
+    roots: list[tuple[str, Path]] = []
+    # LLM-Projekt: entweder dieses Repo (Altlayout) oder der Nachbar runpod-llm.
+    llm_candidates = [repo, repo.parent / "runpod-llm"]
+    llm_root = next(
+        (
+            path
+            for path in llm_candidates
+            if (path / "up.sh").is_file()
+            and ((path / "conf").is_dir() or (path / "config.env").is_file())
+        ),
+        None,
+    )
+    if llm_root is not None:
+        roots.append(("LLM Profile", llm_root.resolve()))
     # ComfyUI liegt als Schwesterprojekt unter ~/Projects/runpod/comfyui.
-    if repo.resolve() == REPO.resolve():
-        comfy = repo.parent / "runpod" / "comfyui"
-        if (comfy / "up.sh").is_file() and (comfy / "conf").is_dir():
-            roots.append(("ComfyUI Profile", comfy))
-        # Optional weitere Projekte per Umgebungsvariable:
-        # RUNPOD_COCKPIT_PROJECTS="Name=/pfad;Andere=/pfad2"
-        extra = os.environ.get("RUNPOD_COCKPIT_PROJECTS", "")
-        for item in extra.split(";"):
-            if "=" not in item:
-                continue
-            name, raw_path = item.split("=", 1)
-            path = Path(raw_path).expanduser()
-            if name.strip() and (path / "up.sh").is_file():
-                roots.append((name.strip(), path))
+    comfy = repo.parent / "runpod" / "comfyui"
+    if (comfy / "up.sh").is_file() and (comfy / "conf").is_dir():
+        roots.append(("ComfyUI Profile", comfy.resolve()))
+    # Optional weitere Projekte per Umgebungsvariable:
+    # RUNPOD_COCKPIT_PROJECTS="Name=/pfad;Andere=/pfad2"
+    extra = os.environ.get("RUNPOD_COCKPIT_PROJECTS", "")
+    for item in extra.split(";"):
+        if "=" not in item:
+            continue
+        name, raw_path = item.split("=", 1)
+        path = Path(raw_path).expanduser()
+        if name.strip() and (path / "up.sh").is_file():
+            roots.append((name.strip(), path.resolve()))
     return roots
 
 
@@ -255,7 +267,7 @@ def profile_label(profile: Profile) -> str:
 
 
 def profile_info_text(profile: Profile) -> str:
-    parts = []
+    parts = [f"Gruppe: {profile.group}"]
     if profile.engine:
         parts.append(f"Engine: {profile.engine}")
     if profile.pod_name:
@@ -502,6 +514,41 @@ def parse_readiness(text: str) -> dict[str, str]:
             prefix = f"{label}:"
             if line.startswith(prefix):
                 fields[label] = line[len(prefix):].strip()
+    return fields
+
+
+def normalize_readiness(profile: Profile, text: str) -> dict[str, str]:
+    """Vereinheitlicht die Bereitschaftszeilen über Projekte hinweg.
+
+    LLM-Profile liefern die Felder direkt aus status.sh. Ältere Projekte (z. B.
+    ComfyUI) liefern nur `Pod (...)` und `ComfyUI: erreichbar ...`; daraus
+    werden die gleichen Bereitschaftsfelder abgeleitet.
+    """
+    fields = parse_readiness(text)
+    if "Gesamtstatus" in fields:
+        return fields
+    if profile.engine == "ComfyUI" or "ComfyUI:" in text:
+        stopped = "Pod gestoppt" in text
+        pod_active = (
+            "runtimeStatus=running" in text
+            or "runtimeStatus=initializing" in text
+        ) and not stopped
+        api_ready = "ComfyUI: erreichbar unter" in text
+        if api_ready:
+            pod = "BEREIT — Pod läuft, Server/API erreichbar"
+            total = "BEREIT — Pod und Server sind einsatzbereit"
+        elif pod_active:
+            pod = "NICHT BEREIT — Pod läuft, aber Server/API antwortet nicht"
+            total = "NICHT BEREIT — Pod/Server nicht erreichbar"
+        else:
+            pod = "NICHT BEREIT — Pod nicht aktiv"
+            total = "NICHT BEREIT — Pod/Server nicht erreichbar"
+        return {
+            "Volume-Bereitschaft": "BEREIT — Schreibzugriff auf das Volume möglich",
+            "Pod-Bereitschaft": pod,
+            "Tunnel-Bereitschaft": "NICHT NÖTIG — ComfyUI nutzt die Proxy-URL",
+            "Gesamtstatus": total,
+        }
     return fields
 
 
@@ -802,11 +849,15 @@ def should_retry_output(output: str) -> bool:
 class CockpitApp:
     def __init__(self, root: "tk.Tk") -> None:
         self.root = root
-        self.root.title("runpod-llm Cockpit")
+        self.root.title("Runpod Cockpit")
         self.root.geometry("1040x780")
         self.root.minsize(860, 640)
 
+        self.all_profiles: list[Profile] = []
+        self.groups: list[str] = []
+        self._last_key_by_group: dict[str, str] = {}
         self.profiles_by_label: dict[str, Profile] = {}
+        self.group_var = tk.StringVar()
         self.profile_var = tk.StringVar()
         self.retry_var = tk.BooleanVar(value=True)
         self.retry_delay_var = tk.StringVar(value=str(DEFAULT_RETRY_SECONDS))
@@ -953,7 +1004,7 @@ class CockpitApp:
 
         header = ttk.Frame(outer)
         header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(2, weight=1)
+        header.columnconfigure(4, weight=1)
 
         icon_path = next(
             (
@@ -988,14 +1039,23 @@ class CockpitApp:
             )
         icon_widget.grid(row=0, column=0, sticky="w", padx=(0, 8))
 
-        ttk.Label(header, text="Profil:").grid(row=0, column=1, sticky="w")
+        ttk.Label(header, text="Gruppe:").grid(row=0, column=1, sticky="w")
+        self.group_combo = ttk.Combobox(
+            header,
+            textvariable=self.group_var,
+            state="readonly",
+            width=18,
+        )
+        self.group_combo.grid(row=0, column=2, sticky="w", padx=(6, 12))
+        self.group_combo.bind("<<ComboboxSelected>>", self._on_group_change)
+        ttk.Label(header, text="Profil:").grid(row=0, column=3, sticky="w")
         self.profile_combo = ttk.Combobox(
             header,
             textvariable=self.profile_var,
             state="readonly",
-            width=38,
+            width=34,
         )
-        self.profile_combo.grid(row=0, column=2, sticky="w", padx=(6, 6))
+        self.profile_combo.grid(row=0, column=4, sticky="w", padx=(6, 6))
         self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_change)
         self.engine_badge = tk.Label(
             header,
@@ -1006,17 +1066,17 @@ class CockpitApp:
             bg="#64748b",
             fg="#ffffff",
         )
-        self.engine_badge.grid(row=0, column=3, sticky="e", padx=(0, 6))
+        self.engine_badge.grid(row=0, column=5, sticky="e", padx=(0, 6))
         self.rename_btn = ttk.Button(
             header, text="✎ Umbenennen…", command=self.on_rename_profile
         )
-        self.rename_btn.grid(row=0, column=4, sticky="e", padx=(0, 6))
+        self.rename_btn.grid(row=0, column=6, sticky="e", padx=(0, 6))
         ttk.Button(header, text="⟳ Profile", command=self._reload_profiles).grid(
-            row=0, column=5, sticky="e"
+            row=0, column=7, sticky="e"
         )
 
         self.status_bar = tk.Frame(header, bg="#334155", padx=12, pady=9)
-        self.status_bar.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(10, 0))
+        self.status_bar.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(10, 0))
         self.status_dot = tk.Label(
             self.status_bar,
             text="●",
@@ -1058,7 +1118,7 @@ class CockpitApp:
             style="Dim.TLabel",
             anchor="w",
         )
-        self.usage_label.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(5, 0))
+        self.usage_label.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(5, 0))
 
         self.info_label = ttk.Label(
             outer,
@@ -1222,39 +1282,78 @@ class CockpitApp:
     # ------------------------------------------------------------- Profile
     def _reload_profiles(self, initial: bool = False) -> None:
         previous = self._current_profile()
-        discovered = discover_profiles()
-        self.profiles_by_label = {profile_label(p): p for p in discovered}
-        labels = list(self.profiles_by_label)
-        self.profile_combo.configure(values=labels)
-        if not labels:
+        previous_group = self.group_var.get()
+        self.all_profiles = discover_profiles(all_projects=True)
+        groups: list[str] = []
+        for profile in self.all_profiles:
+            if profile.group not in groups:
+                groups.append(profile.group)
+        self.groups = groups
+        self.group_combo.configure(values=groups)
+        if not groups:
+            self.group_var.set("")
+            self.profiles_by_label = {}
+            self.profile_combo.configure(values=[])
             self.profile_var.set("")
-            self.info_label.configure(
-                text="Keine Profile unter conf/*/config.env oder config.env gefunden."
-            )
+            self.info_label.configure(text="Keine Profile in den Runpod-Projekten gefunden.")
             self.command_var.set("")
             self._set_engine_badge("")
             self.start_btn.configure(text="▶ Starten")
             self._update_buttons()
             return
-        selected_key = previous.key if previous is not None else default_profile_key(discovered)
-        if selected_key not in {p.key for p in discovered}:
-            selected_key = default_profile_key(discovered)
-        selected_label = next(
-            label for label, p in self.profiles_by_label.items() if p.key == selected_key
-        )
-        self.profile_var.set(selected_label)
+        if previous_group in groups:
+            group = previous_group
+        elif previous is not None and previous.group in groups:
+            group = previous.group
+        else:
+            group = groups[0]
+        self.group_var.set(group)
+        prefer = previous.key if previous is not None and previous.group == group else None
+        self._populate_profile_combo(group, prefer_key=prefer)
         self._update_profile_info()
         self._update_buttons()
         if initial:
             self._append_log(
-                f"Cockpit bereit — {len(labels)} Profil(e) gefunden, Repo: {REPO}"
+                f"Cockpit bereit — {len(self.all_profiles)} Profil(e) in "
+                f"{', '.join(groups)}"
             )
         self._render_top_status()
+
+    def _populate_profile_combo(
+        self, group: str, *, prefer_key: str | None = None
+    ) -> None:
+        group_profiles = [p for p in self.all_profiles if p.group == group]
+        self.profiles_by_label = {profile_label(p): p for p in group_profiles}
+        labels = list(self.profiles_by_label)
+        self.profile_combo.configure(values=labels)
+        if not labels:
+            self.profile_var.set("")
+            return
+        if prefer_key and any(p.key == prefer_key for p in group_profiles):
+            selected_key = prefer_key
+        else:
+            root = group_profiles[0].root
+            selected_key = default_profile_key(group_profiles, root, group=group)
+        selected_label = next(
+            label for label, p in self.profiles_by_label.items() if p.key == selected_key
+        )
+        self.profile_var.set(selected_label)
 
     def _current_profile(self) -> Profile | None:
         return self.profiles_by_label.get(self.profile_var.get())
 
+    def _on_group_change(self, _event=None) -> None:
+        if self.busy:
+            return
+        group = self.group_var.get()
+        prefer = self._last_key_by_group.get(group)
+        self._populate_profile_combo(group, prefer_key=prefer)
+        self._on_profile_change()
+
     def _on_profile_change(self, _event=None) -> None:
+        profile = self._current_profile()
+        if profile is not None:
+            self._last_key_by_group[profile.group] = profile.key
         self._update_profile_info()
         self._update_buttons()
         self._render_readiness("")
@@ -1265,12 +1364,17 @@ class CockpitApp:
     def _render_readiness(self, text: str = "") -> None:
         """Parst den Status und aktualisiert die eine Statuszeile."""
         self._status_error = text if text.startswith("Status fehlgeschlagen") else ""
-        self._readiness_fields = parse_readiness(text)
+        profile = self._current_profile()
+        self._readiness_fields = (
+            normalize_readiness(profile, text)
+            if profile is not None
+            else parse_readiness(text)
+        )
         self._render_top_status()
 
     def _render_top_status(self) -> None:
         """Eine einzige Statuszeile: grün (alles läuft) oder orange (Problem)."""
-        profiles = list(self.profiles_by_label.values())
+        profiles = list(self.all_profiles)
         current = self._current_profile()
         selected_key = current.key if current is not None else ""
         state, text, action, conflict_key = derive_cockpit_status(
@@ -1308,18 +1412,17 @@ class CockpitApp:
             )
 
     def _select_profile_key(self, key: str) -> bool:
-        for label, profile in self.profiles_by_label.items():
-            if profile.key == key:
+        profile = next((p for p in self.all_profiles if p.key == key), None)
+        if profile is None:
+            return False
+        if self.group_var.get() != profile.group:
+            self.group_var.set(profile.group)
+            self._populate_profile_combo(profile.group, prefer_key=key)
+        for label, candidate in self.profiles_by_label.items():
+            if candidate.key == key:
                 self.profile_var.set(label)
                 return True
         return False
-
-    def _switch_to_running_profile(self) -> None:
-        key = self._running_profile_key
-        if not key:
-            return
-        if self._select_profile_key(key):
-            self._on_profile_change()
 
     def _status_after_profile_change(self) -> None:
         self._profile_change_job = None
@@ -1338,6 +1441,7 @@ class CockpitApp:
             "llama.cpp": "#0f766e",
             "vLLM": "#c2410c",
             "Ollama": "#334155",
+            "ComfyUI": "#9d174d",
         }
         if engine:
             self.engine_badge.configure(text=f" Engine: {engine} ", bg=colors.get(engine, "#64748b"))
@@ -1353,9 +1457,11 @@ class CockpitApp:
             self.start_btn.configure(text="▶ Starten")
             return
         self.info_label.configure(text=profile_info_text(profile))
+        root_label = "." if profile.root == REPO else str(profile.root)
         self.command_var.set(
-            f"Befehle: ./up.sh --conf {profile.key}   ·   ./status.sh --conf {profile.key}"
-            f"   ·   ./down.sh --conf {profile.key}"
+            f"Befehle: {root_label}/up.sh --conf {profile.key}"
+            f"   ·   {root_label}/status.sh --conf {profile.key}"
+            f"   ·   {root_label}/down.sh --conf {profile.key}"
         )
         self._set_engine_badge(profile.engine)
         self.start_btn.configure(text=f"▶ Starten ({profile.engine})")
@@ -1364,6 +1470,7 @@ class CockpitApp:
         profile = self._current_profile()
         has_profile = profile is not None
         ready = self._status_state == "green"
+        self.group_combo.configure(state="disabled" if self.busy else "readonly")
         self.profile_combo.configure(state="disabled" if self.busy else "readonly")
         state = "normal" if has_profile and not self.busy else "disabled"
         if ready and has_profile:
@@ -1400,13 +1507,14 @@ class CockpitApp:
         input_text: str | None = None,
         quiet: bool = False,
         tag: str = "log",
+        cwd: Path | None = None,
     ) -> tuple[int, str]:
         """Startet einen Prozess, streamt Ausgabe in die Queue, gibt (rc, out)."""
         with self.proc_lock:
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    cwd=str(REPO),
+                    cwd=str(cwd or REPO),
                     env=build_env(),
                     stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
@@ -1444,16 +1552,19 @@ class CockpitApp:
         self,
         args: list[str],
         *,
+        root: Path | None = None,
         input_text: str | None = None,
         quiet: bool = False,
         tag: str = "log",
     ) -> tuple[int, str]:
-        """Startet ein Repo-Skript über _run_command."""
+        """Startet ein Projektskript (Default: dieses Repo) über _run_command."""
+        project_root = root or REPO
         return self._run_command(
-            [str(REPO / args[0]), *args[1:]],
+            [str(project_root / args[0]), *args[1:]],
             input_text=input_text,
             quiet=quiet,
             tag=tag,
+            cwd=project_root,
         )
 
     def _terminate_current(self) -> None:
@@ -1485,14 +1596,14 @@ class CockpitApp:
         profile = self._current_profile()
         if profile is None or self.busy or self.status_inflight:
             return
-        self._start_status(profile.key, quiet=quiet)
+        self._start_status(profile, quiet=quiet)
 
     def _initial_status(self) -> None:
         if self._current_profile() is not None:
             self._set_text(self.status_text, "Status wird geladen …")
             self.refresh_status(quiet=True)
 
-    def _start_status(self, profile_key: str, *, quiet: bool) -> None:
+    def _start_status(self, profile: Profile, *, quiet: bool) -> None:
         if self.status_inflight:
             return
         self.status_inflight = True
@@ -1501,7 +1612,9 @@ class CockpitApp:
         def worker() -> None:
             try:
                 rc, out = self._run_script(
-                    ["status.sh", "--conf", profile_key], quiet=True
+                    ["status.sh", "--conf", profile.key],
+                    root=profile.root,
+                    quiet=True,
                 )
                 if not out.strip():
                     out = (
@@ -1518,10 +1631,10 @@ class CockpitApp:
                     pods = fetch_pods()
                 except Exception as err:  # noqa: BLE001
                     pods_error = str(err)
-                self.events.put(("status", out, profile_key, pods, pods_error))
+                self.events.put(("status", out, profile, pods, pods_error))
             except Exception as err:  # noqa: BLE001 - UI darf nicht hängen bleiben
                 self.events.put(
-                    ("status", f"Status fehlgeschlagen: {err}", profile_key, None, "")
+                    ("status", f"Status fehlgeschlagen: {err}", profile, None, "")
                 )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1568,16 +1681,14 @@ class CockpitApp:
         self._update_buttons()
 
     def _other_active_profile_same_volume(self, profile: Profile) -> Profile | None:
-        """Findet ein anderes aktives Repo-Profil auf demselben Volume."""
-        by_pod = {
-            p.pod_name: p for p in self.profiles_by_label.values() if p.pod_name
-        }
+        """Findet ein anderes aktives Profil (alle Projekte) auf demselben Volume."""
+        by_pod = {p.pod_name: p for p in self.all_profiles if p.pod_name}
         active_profiles = [
             by_pod[pod.name]
             for pod in self._pods
             if _pod_is_active(pod) and pod.name in by_pod
         ]
-        if any(p.key == profile.key for p in active_profiles):
+        if any(p == profile for p in active_profiles):
             return None
         for other in active_profiles:
             if other.volume and other.volume == profile.volume:
@@ -1610,6 +1721,7 @@ class CockpitApp:
             return
         key = profile.key
         engine = profile.engine
+        project_root = profile.root
         retry = self.retry_var.get()
         delay = self._retry_delay()
         self._begin_action(f"Starte {key} ({engine}) …")
@@ -1623,7 +1735,7 @@ class CockpitApp:
                     self.events.put(("log", f"--- Start {key} ({engine}): Versuch {attempt} ---"))
                 else:
                     self.events.put(("state", f"Starte {key} ({engine}) …"))
-                rc, out = self._run_script(["up.sh", "--conf", key])
+                rc, out = self._run_script(["up.sh", "--conf", key], root=project_root)
                 if self.cancel_event.is_set():
                     self.events.put(("log", "!! Start abgebrochen."))
                     self.events.put(("action_done", "start", False, "abgebrochen"))
@@ -1773,11 +1885,14 @@ class CockpitApp:
         if profile is None or self.busy:
             return
         key = profile.key
+        project_root = profile.root
         self._begin_action(f"Starte SSH-Tunnel für {key} …")
         self._append_log(f"=== Tunnel starten: {key} ===")
 
         def worker() -> None:
-            rc, _out = self._run_script(["up.sh", "--conf", key, "--tunnel-only"])
+            rc, _out = self._run_script(
+                ["up.sh", "--conf", key, "--tunnel-only"], root=project_root
+            )
             if self.cancel_event.is_set():
                 self.events.put(("log", "!! Tunnel-Start abgebrochen."))
                 self.events.put(("action_done", "tunnel", False, "abgebrochen"))
@@ -1810,11 +1925,12 @@ class CockpitApp:
         ):
             return
         key = profile.key
+        project_root = profile.root
         self._begin_action(f"Stoppe {key} …")
         self._append_log(f"=== Stop {key} ===")
 
         def worker() -> None:
-            rc, _out = self._run_script(["down.sh", "--conf", key])
+            rc, _out = self._run_script(["down.sh", "--conf", key], root=project_root)
             if self.cancel_event.is_set():
                 self.events.put(("log", "!! Stop abgebrochen."))
                 self.events.put(("action_done", "stop", False, "abgebrochen"))
@@ -1853,7 +1969,7 @@ class CockpitApp:
         if new_name is None:
             return
         try:
-            new_config = rename_profile(REPO, profile.key, new_name)
+            new_config = rename_profile(profile.root, profile.key, new_name)
         except (ValueError, OSError) as err:
             messagebox.showerror("Profil umbenennen", str(err), parent=self.root)
             return
@@ -1863,20 +1979,17 @@ class CockpitApp:
         )
         self.state_var.set(f"Profil umbenannt: {new_key}")
         self._reload_profiles()
-        for label, p in self.profiles_by_label.items():
-            if p.key == new_key:
-                self.profile_var.set(label)
-                break
+        self._select_profile_key(new_key)
         self._update_profile_info()
         self._update_buttons()
         self._status_after_profile_change()
 
     def profiles_for_volume(self, volume_name: str) -> list[str]:
-        """Profilnamen, die laut Config dasselbe Volume verwenden."""
+        """Profilnamen (aller Projekte), die dasselbe Volume verwenden."""
         return sorted(
             {
-                p.key
-                for p in self.profiles_by_label.values()
+                f"{p.key} ({p.group})"
+                for p in self.all_profiles
                 if p.volume and p.volume == volume_name
             }
         )
@@ -2017,14 +2130,14 @@ class CockpitApp:
                 elif kind == "usage":
                     self.usage_label.configure(text=format_usage_text(event[1]))
                 elif kind == "status":
-                    _, text, profile_key, pods, pods_error = event
+                    _, text, profile, pods, pods_error = event
                     if pods is not None:
                         self._pods = pods
                         self._pods_error = ""
                     elif pods_error:
                         self._pods_error = pods_error
                     current = self._current_profile()
-                    if current is not None and profile_key == current.key:
+                    if current is not None and profile == current:
                         self._set_text(self.status_text, text)
                         self.status_time_var.set(
                             f"Status: {time.strftime('%H:%M:%S')}"
@@ -2452,8 +2565,8 @@ def desktop_entry_text(repo: Path = REPO) -> str:
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Version=1.0\n"
-        "Name=runpod-llm Cockpit\n"
-        "Comment=Runpod-LLM-Deployments starten, beobachten und stoppen\n"
+        "Name=Runpod Cockpit\n"
+        "Comment=Runpod-Deployments (LLM, ComfyUI, …) starten, beobachten und stoppen\n"
         f"Exec={exec_line}\n"
         f"Path={repo}\n"
         f"Icon={icon_value}\n"
