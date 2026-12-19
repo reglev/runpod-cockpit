@@ -373,8 +373,45 @@ class CockpitActivePodTests(unittest.TestCase):
         state, text, action, conflict = cockpit.derive_cockpit_status(
             pods, profiles, "qwen38-strata", {}
         )
-        self.assertEqual((state, action, conflict), ("info", "mismatch", "qwen38-flash-next"))
+        self.assertEqual((state, action), ("info", "mismatch"))
+        self.assertIsNotNone(conflict)
+        self.assertEqual(conflict.key, "qwen38-flash-next")
         self.assertIn("Aktiver POD", text)
+
+    def test_resolve_start_conflict_and_inplace_alias(self) -> None:
+        def profile(key, engine, pod_name, group, inplace, names=()):
+            return cockpit.Profile(
+                key=key,
+                path=Path("/x/config.env"),
+                engine=engine,
+                pod_name=pod_name,
+                gpu="",
+                volume="vol",
+                volume_size="",
+                data_center="",
+                opencode_url="",
+                group=group,
+                root=Path("/x"),
+                inplace_switch=inplace,
+                inplace_pod_names=names,
+            )
+
+        names = ("p-llama", "p-strata")
+        llama = profile("llama", "llama.cpp", "p-llama", "LLM Profile", True, names)
+        strata = profile("strata", "Strata", "p-strata", "LLM Profile", True, names)
+        comfy = profile("comfy", "ComfyUI", "p-comfy", "ComfyUI Profile", False)
+        self.assertEqual(cockpit.resolve_start_conflict(llama, strata), "inplace")
+        self.assertEqual(cockpit.resolve_start_conflict(llama, comfy), "other")
+        self.assertEqual(cockpit.resolve_start_conflict(llama, llama), "none")
+        # Alias-Zuordnung, exakter Name hat Vorrang
+        pod = cockpit.PodInfo(
+            id="p1",
+            name="p-strata",
+            desired_status="RUNNING",
+            runtime_status="running",
+            volume_id="",
+        )
+        self.assertEqual(cockpit.profile_for_pod(pod, [llama, strata]), strata)
 
     def test_parse_readiness_ready_and_not_ready(self) -> None:
         ready = (
@@ -428,7 +465,7 @@ class CockpitMultiProjectTests(unittest.TestCase):
             path.mkdir(parents=True)
         (llm / "up.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (llm / "conf" / "a" / "config.env").write_text(
-            'POD_NAME="p-llm"\nLLAMACPP_PORT=8080\nVOLUME_NAME="vol-llm"\n',
+            'POD_NAME="p-llm"\nLLAMACPP_PORT=8080\nVOLUME_NAME="vol-llm"\nINPLACE_SWITCH=1\n',
             encoding="utf-8",
         )
         (llm / ".active-conf").write_text("conf/a/config.env\n", encoding="utf-8")
@@ -451,6 +488,8 @@ class CockpitMultiProjectTests(unittest.TestCase):
         self.assertEqual(by_key["4090"].root.name, "comfyui")
         self.assertEqual(by_key["a"].engine, "llama.cpp")
         self.assertEqual(by_key["a"].root.name, "runpod-llm")
+        self.assertTrue(by_key["a"].inplace_switch)
+        self.assertFalse(by_key["4090"].inplace_switch)
 
     def test_default_profile_per_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

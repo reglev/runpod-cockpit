@@ -64,6 +64,10 @@ Benötigt Python 3 mit `tkinter` (CachyOS/Arch: `python-tk` bzw. `tk`) und
   <profil>` im Projekt-Root des Profils auf. „Starten“ ist bei grünem Status
   deaktiviert (`✓ Läuft bereits`). ComfyUI-Status wird auf dieselben
   Bereitschaftsfelder normalisiert (kein Tunnel nötig → `POD und Server laufen`).
+  Bei LLM-Profilen mit `INPLACE_SWITCH=1` kann „Starten“ den laufenden Pod
+  eines anderen Profils auf demselben Volume übernehmen und die Engine im
+  selben Pod tauschen (kein Pod-Neuaufbau, kein GPU-Stock-Risiko); das Cockpit
+  fragt vorher nach.
 - **Volumes…**: alle Network Volumes des Accounts inkl. der Profile **aller
   Gruppen**; **vergrößern** (nur größer, mit Kostenanzeige) oder **löschen**
   (mit doppelter Bestätigung).

@@ -72,6 +72,8 @@ class Profile:
     opencode_url: str
     group: str = "LLM Profile"
     root: Path = REPO
+    inplace_switch: bool = False
+    inplace_pod_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -166,6 +168,12 @@ def _profile_from_file(
         opencode_url=opencode_url.rstrip("/"),
         group=group,
         root=root,
+        inplace_switch=values.get("INPLACE_SWITCH", "") == "1",
+        inplace_pod_names=tuple(
+            name
+            for name in values.get("INPLACE_POD_NAMES", "").split()
+            if name
+        ),
     )
 
 
@@ -552,13 +560,33 @@ def normalize_readiness(profile: Profile, text: str) -> dict[str, str]:
     return fields
 
 
+def profile_for_pod(pod: PodInfo, profiles: list[Profile]) -> Profile | None:
+    """Ordnet einen Pod einem Profil zu: exakter POD_NAME vor INPLACE_Aliasen."""
+    for profile in profiles:
+        if profile.pod_name and profile.pod_name == pod.name:
+            return profile
+    for profile in profiles:
+        if pod.name in profile.inplace_pod_names:
+            return profile
+    return None
+
+
+def resolve_start_conflict(profile: Profile, conflict: Profile) -> str:
+    """Entscheidet, wie beim Start mit einem laufenden anderen Profil umzugehen ist."""
+    if profile == conflict:
+        return "none"
+    if profile.inplace_switch and conflict.inplace_switch:
+        return "inplace"
+    return "other"
+
+
 def derive_cockpit_status(
     pods: list[PodInfo],
     profiles: list[Profile],
     selected_key: str,
     readiness: dict[str, str],
     status_error: str = "",
-) -> tuple[str, str, str | None, str | None]:
+) -> tuple[str, str, str | None, Profile | None]:
     """Leitet die eine Statuszeile ab.
 
     Rückgabe: (state, text, action, conflict_key)
@@ -572,15 +600,25 @@ def derive_cockpit_status(
     if status_error:
         return ("orange", f"Status nicht abrufbar: {status_error}", "start", None)
 
-    by_pod = {p.pod_name: p for p in profiles if p.pod_name}
     active = [pod for pod in pods if _pod_is_active(pod)]
-    active_profiles = [by_pod[pod.name] for pod in active if pod.name in by_pod]
-    selected_active = any(p.key == selected_key for p in active_profiles)
-    others = [p for p in active if p.name not in by_pod or by_pod[p.name].key != selected_key]
+    active_profiles = [
+        profile
+        for profile in (profile_for_pod(pod, profiles) for pod in active)
+        if profile is not None
+    ]
+    selected_active = selected is not None and any(
+        p == selected for p in active_profiles
+    )
+    others = [
+        pod
+        for pod in active
+        if selected is None or profile_for_pod(pod, profiles) != selected
+    ]
     extra_suffix = ""
     if others:
         names = ", ".join(
-            by_pod[p.name].key if p.name in by_pod else p.name for p in others
+            (profile_for_pod(p, profiles).key if profile_for_pod(p, profiles) else p.name)
+            for p in others
         )
         extra_suffix = f" · weitere PODs: {names}"
 
@@ -592,7 +630,7 @@ def derive_cockpit_status(
                     f"Aktiver POD: {other.key} ({other.engine}) · "
                     f"ausgewählt: {selected.key} ({selected.engine}){extra_suffix}",
                     "mismatch",
-                    other.key,
+                    other,
                 )
         if len(active_profiles) == 1 and not others:
             other = active_profiles[0]
@@ -601,7 +639,7 @@ def derive_cockpit_status(
                 f"Aktiver POD: {other.key} ({other.engine}) · "
                 f"ausgewählt: {selected.key} ({selected.engine})",
                 "mismatch",
-                other.key,
+                other,
             )
     if not readiness:
         return ("unknown", "Status wird geprüft …", None, None)
@@ -1386,7 +1424,7 @@ class CockpitApp:
         profiles = list(self.all_profiles)
         current = self._current_profile()
         selected_key = current.key if current is not None else ""
-        state, text, action, conflict_key = derive_cockpit_status(
+        state, text, action, conflict = derive_cockpit_status(
             self._pods,
             profiles,
             selected_key,
@@ -1403,9 +1441,7 @@ class CockpitApp:
         bg = colors.get(state, "#334155")
         self._status_state = state
         self._fix_action = action
-        self._fix_conflict = next(
-            (p for p in profiles if p.key == conflict_key), None
-        )
+        self._fix_conflict = conflict
         self.status_bar.configure(bg=bg)
         self.status_dot.configure(bg=bg, fg="#ffffff")
         self.status_label.configure(bg=bg, text=text)
@@ -1428,18 +1464,19 @@ class CockpitApp:
             return "Starten"
         return "Problem beheben"
 
-    def _select_profile_key(self, key: str) -> bool:
-        profile = next((p for p in self.all_profiles if p.key == key), None)
-        if profile is None:
-            return False
+    def _select_profile(self, profile: Profile) -> bool:
         if self.group_var.get() != profile.group:
             self.group_var.set(profile.group)
-            self._populate_profile_combo(profile.group, prefer_key=key)
+            self._populate_profile_combo(profile.group, prefer_key=profile.key)
         for label, candidate in self.profiles_by_label.items():
-            if candidate.key == key:
+            if candidate == profile:
                 self.profile_var.set(label)
                 return True
         return False
+
+    def _select_profile_key(self, key: str) -> bool:
+        profile = next((p for p in self.all_profiles if p.key == key), None)
+        return self._select_profile(profile) if profile is not None else False
 
     def _status_after_profile_change(self) -> None:
         self._profile_change_job = None
@@ -1696,11 +1733,14 @@ class CockpitApp:
 
     def _other_active_profile_same_volume(self, profile: Profile) -> Profile | None:
         """Findet ein anderes aktives Profil (alle Projekte) auf demselben Volume."""
-        by_pod = {p.pod_name: p for p in self.all_profiles if p.pod_name}
         active_profiles = [
-            by_pod[pod.name]
-            for pod in self._pods
-            if _pod_is_active(pod) and pod.name in by_pod
+            p
+            for p in (
+                profile_for_pod(pod, self.all_profiles)
+                for pod in self._pods
+                if _pod_is_active(pod)
+            )
+            if p is not None
         ]
         if any(p == profile for p in active_profiles):
             return None
@@ -1721,7 +1761,18 @@ class CockpitApp:
         self._render_top_status()
         conflict = self._other_active_profile_same_volume(profile)
         if conflict is not None:
-            if messagebox.askyesno(
+            mode = resolve_start_conflict(profile, conflict)
+            if mode == "inplace":
+                if not messagebox.askyesno(
+                    "In-Place-Engine-Wechsel",
+                    f"Im laufenden Pod läuft '{conflict.key}' ({conflict.engine}).\n\n"
+                    f"Auf '{profile.key}' ({profile.engine}) im SELBEN Pod wechseln?\n"
+                    "Der Pod bleibt erhalten (keine Neuerstellung, kein GPU-Stock-Risiko); "
+                    "nur die Engine wird neu gestartet.",
+                    parent=self.root,
+                ):
+                    return
+            elif messagebox.askyesno(
                 "Anderes Profil läuft",
                 f"Auf Volume '{profile.volume}' läuft bereits Pod '{conflict.pod_name}' "
                 f"mit Profil '{conflict.key}' ({conflict.engine}).\n\n"
@@ -1729,10 +1780,12 @@ class CockpitApp:
                 f"(Für '{profile.key}' zuerst den laufenden Pod stoppen.)",
                 parent=self.root,
             ):
-                if self._select_profile_key(conflict.key):
+                if self._select_profile(conflict):
                     self._on_profile_change()
                     self.on_start()
-            return
+                return
+            else:
+                return
         key = profile.key
         engine = profile.engine
         project_root = profile.root
@@ -1810,7 +1863,7 @@ class CockpitApp:
             conflict = self._fix_conflict
             if conflict is None:
                 return
-            if self._select_profile_key(conflict.key):
+            if self._select_profile(conflict):
                 self._on_profile_change()
             return
         self.on_start()
@@ -1936,12 +1989,18 @@ class CockpitApp:
         self._append_log(f"=== Stop {key} ===")
 
         def worker() -> None:
-            rc, _out = self._run_script(["down.sh", "--conf", key], root=project_root)
+            rc, out = self._run_script(["down.sh", "--conf", key], root=project_root)
             if self.cancel_event.is_set():
                 self.events.put(("log", "!! Stop abgebrochen."))
                 self.events.put(("action_done", "stop", False, "abgebrochen"))
                 return
             ok = rc == 0
+            if ok and ("Kein aktiver Pod" in out or "nichts zu tun" in out):
+                self.events.put(
+                    ("log", f"=== Stop: kein aktiver Pod für {key} gefunden — nichts gestoppt ===")
+                )
+                self.events.put(("action_done", "stop", True, "kein-pod"))
+                return
             self.events.put(
                 (
                     "log",
@@ -1985,7 +2044,16 @@ class CockpitApp:
         )
         self.state_var.set(f"Profil umbenannt: {new_key}")
         self._reload_profiles()
-        self._select_profile_key(new_key)
+        renamed = next(
+            (
+                p
+                for p in self.all_profiles
+                if p.root == profile.root and p.key == new_key
+            ),
+            None,
+        )
+        if renamed is not None:
+            self._select_profile(renamed)
         self._update_profile_info()
         self._update_buttons()
         self._status_after_profile_change()
@@ -2164,7 +2232,12 @@ class CockpitApp:
                     elif action == "tunnel" and not ok:
                         self.state_var.set(f"Tunnel-Start fehlgeschlagen ({info})")
                     elif action == "stop" and ok:
-                        self.state_var.set("Pod gestoppt — Volume bleibt erhalten")
+                        if info == "kein-pod":
+                            self.state_var.set(
+                                "Kein aktiver Pod für dieses Profil — nichts gestoppt"
+                            )
+                        else:
+                            self.state_var.set("Pod gestoppt — Volume bleibt erhalten")
                     elif action == "delete_volumes" and ok:
                         self.state_var.set("Volume(s) gelöscht")
                     elif action == "delete_volumes" and not ok:
