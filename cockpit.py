@@ -2609,9 +2609,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    if not (REPO / "up.sh").is_file():
-        print(f"up.sh nicht gefunden in {REPO}", file=sys.stderr)
-        return 1
+    if not project_roots(REPO):
+        print(
+            "Warnung: keine Runpod-Projekte gefunden (erwartet ../runpod-llm "
+            "und ../runpod/comfyui oder RUNPOD_COCKPIT_PROJECTS).",
+            file=sys.stderr,
+        )
     root = tk.Tk()
     CockpitApp(root)
     root.mainloop()
