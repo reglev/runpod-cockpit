@@ -6,7 +6,7 @@ use crate::{
 };
 use iced::{
     Alignment::Center,
-    Color, Fill, Shadow, Vector, border,
+    Color, Fill, border,
     widget::{button, container, row, space, text},
 };
 
@@ -77,15 +77,7 @@ pub(super) fn clickable_panel<'a>(
                 border: border::rounded(12)
                     .width(if hovered { 2. } else { 1. })
                     .color(if hovered { colors.accent } else { colors.edge }),
-                shadow: if hovered {
-                    Shadow {
-                        color: colors.accent.scale_alpha(0.20),
-                        offset: Vector::new(0., 2.),
-                        blur_radius: 10.,
-                    }
-                } else {
-                    Shadow::default()
-                },
+                // Keep all hover paint inside the button's redraw bounds.
                 ..Default::default()
             }
         })

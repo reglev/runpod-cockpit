@@ -147,6 +147,11 @@ impl<M> canvas::Program<M> for Art {
         let mut frame = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
         let p = Point::new;
+        // Tiny Skia tracks the path bounds, excluding the stroke's antialiased
+        // fringe. Invalidate the whole banner so moving lines leave no trails.
+        if let Self::Banner(design, ..) = self {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), design.colors().bg);
+        }
         match *self {
             Self::Banner(Design::Aurora, phase, activity) => {
                 aurora::draw(&mut frame, phase, activity)
