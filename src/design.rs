@@ -1,6 +1,6 @@
+use crate::settings;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, color, mouse, theme::Palette};
-use std::{fs, path::PathBuf};
 
 pub const INK: Color = color!(0xf1f5ff);
 pub const MUTED: Color = color!(0xb2bfd2);
@@ -13,7 +13,7 @@ pub enum Design {
     #[default]
     Aurora,
     Darkmode,
-    Papier,
+    Paper,
 }
 
 impl std::fmt::Display for Design {
@@ -33,23 +33,23 @@ pub struct Colors {
 }
 
 impl Design {
-    pub const ALL: [Self; 3] = [Self::Aurora, Self::Darkmode, Self::Papier];
-    fn file() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("runpod-cockpit/theme"))
-    }
+    pub const ALL: [Self; 3] = [Self::Aurora, Self::Darkmode, Self::Paper];
     pub fn load() -> Self {
-        let name = Self::file()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default();
-        Self::ALL
-            .into_iter()
-            .find(|d| d.to_string() == name.trim())
-            .unwrap_or_default()
+        match settings::read("theme").trim() {
+            "Papier" | "Paper" => Self::Paper,
+            "Darkmode" => Self::Darkmode,
+            _ => Self::Aurora,
+        }
     }
     pub fn save(self) -> std::io::Result<()> {
-        let path = Self::file().ok_or_else(|| std::io::Error::other("Kein Konfigurationspfad"))?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, self.to_string())
+        settings::write(
+            "theme",
+            match self {
+                Self::Aurora => "Aurora",
+                Self::Darkmode => "Darkmode",
+                Self::Paper => "Papier",
+            },
+        )
     }
     pub fn colors(self) -> Colors {
         let [bg, panel, field, edge, accent, secondary] = match self {
@@ -69,7 +69,7 @@ impl Design {
                 color!(0xb4f797),
                 color!(0xdedede),
             ],
-            Self::Papier => [
+            Self::Paper => [
                 color!(0x202932),
                 color!(0x303d49),
                 color!(0x415263),
@@ -119,8 +119,8 @@ impl Activity {
     pub fn color(self, design: Design) -> Color {
         match self {
             Self::Idle => MUTED,
-            Self::Starting if design == Design::Papier => color!(0x64d9ff),
-            Self::Other if design == Design::Papier => color!(0xd6acff),
+            Self::Starting if design == Design::Paper => color!(0x64d9ff),
+            Self::Other if design == Design::Paper => color!(0xd6acff),
             Self::Starting | Self::Other => design.colors().secondary,
             Self::Ready => GREEN,
             Self::Warning => GOLD,
@@ -151,8 +151,8 @@ impl<M> canvas::Program<M> for Art {
             Self::Banner(Design::Aurora, phase, activity) => {
                 aurora::draw(&mut frame, phase, activity)
             }
-            Self::Banner(Design::Papier, _, activity) => {
-                let signal = activity.color(Design::Papier);
+            Self::Banner(Design::Paper, _, activity) => {
+                let signal = activity.color(Design::Paper);
                 for x in (4..w as usize).step_by(12) {
                     for y in [-12., 0., 12.] {
                         frame.fill(&Path::circle(p(x as f32, h / 2. + y), 1.7), signal);

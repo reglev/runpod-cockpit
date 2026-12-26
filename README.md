@@ -8,11 +8,43 @@ starten. Für ein optimiertes Binary `cargo build --release --locked` verwenden
 die Oberfläche nativ mit Tiny Skia. Das Logo ist eingebettet.
 
 Die Demo arbeitet mit lokalen Beispieldaten. Aktionen ändern nur den
-Speicherzustand bis zum nächsten Start; die Designauswahl wird gespeichert.
+Speicherzustand bis zum nächsten Start. Rechts oben lassen sich Design und
+Sprache (**English**, **Deutsch**, **Español**) unabhängig auswählen. Beide
+Einstellungen bleiben nach dem Neustart erhalten. Voreinstellung ist Deutsch.
 Es werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
 Zum Ausprobieren: `llama-local` für den Profilwechsel, `ComfyUI Profile`
 für Start/Abbruch, `Pods → qwen-32b → Neustart` für die Tunnelreparatur.
 Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --locked`.
+
+### Wo ändere ich was?
+
+Für die Oberfläche zuerst `App::view` in [src/view.rs](src/view.rs) öffnen.
+Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
+
+| Aufgabe | Einstieg |
+| --- | --- |
+| Fenstergröße, Startwerte und Nachrichten (`Msg`) | [main.rs](src/main.rs) |
+| Kopfzeile, Metriken, Profilauswahl und Konsolen | [view.rs](src/view.rs) |
+| Statusmeldung, Farbe und passende Aktion | [view/status.rs](src/view/status.rs) |
+| Pod- und Volume-Listen, Doppelklick, Mehrfachauswahl | [view/resources.rs](src/view/resources.rs) |
+| Umbenennen, Vergrößern und Bestätigungen | [view/dialogs.rs](src/view/dialogs.rs) |
+| Gemeinsame Buttons, Karten und Abzeichen | [view/components.rs](src/view/components.rs) |
+| Designs, Icons und [Aurora-Animation](src/design/aurora.rs) | [design.rs](src/design.rs) |
+| Reaktion auf Klicks, Eingaben und Timer | [update.rs](src/update.rs) |
+| Sprachauswahl und Texte | [i18n.rs](src/i18n.rs), [English](src/i18n/en.rs), [Deutsch](src/i18n/de.rs), [Español](src/i18n/es.rs) |
+| Design und Sprache speichern | [settings.rs](src/settings.rs) |
+| Ereignisse und übersetzbare Log-Ausgabe | [log.rs](src/log.rs) |
+| Beispieldaten, Profilzuordnung und Regeln für Aktionen | [demo.rs](src/demo.rs) |
+| Tests der Bedienabläufe | [tests.rs](src/tests.rs) |
+
+**Beispiel: Doppelklick auf einen Pod.** `resource_rows` sendet
+`Msg::ShowProfile(index)`. `update` schließt die Liste und wählt das Profil aus.
+`view` zeigt daraufhin die neue Gruppe, das Profil und den Status an.
+Der Button „Zum aktiven Profil“ sendet dieselbe Nachricht. Der tatsächliche
+Wechsel des laufenden Pods ist eine eigene Aktion (`Op::Switch`) mit Rückfrage.
+
+**Vor einem Commit:** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`
+und `cargo test --locked` ausführen.
 
 ## Python-Version (`python-final`)
 

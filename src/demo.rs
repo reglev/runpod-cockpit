@@ -1,5 +1,15 @@
 //! In-memory fixtures for the UI review. No CLI calls or project file access.
-pub const GROUPS: [&str; 2] = ["LLM Profile", "ComfyUI Profile"];
+pub const GROUPS: [&str; 2] = ["LLM", "ComfyUI"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Start,
+    Stop,
+    Restart,
+    Delete,
+    DeleteVolumes,
+    Switch,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pod {
@@ -9,14 +19,6 @@ pub enum Pod {
     Offline,
 }
 impl Pod {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Running => "Läuft",
-            Self::Stopped => "Gestoppt",
-            Self::Missing => "Entfernt",
-            Self::Offline => "Tunnel fehlt",
-        }
-    }
     pub fn active(self) -> bool {
         matches!(self, Self::Running | Self::Offline)
     }
@@ -41,7 +43,7 @@ pub struct Demo {
     pub profiles: Vec<Profile>,
     pub volumes: Vec<Volume>,
     pub current: usize,
-    pub last: [usize; 2],
+    last_by_group: std::collections::HashMap<&'static str, usize>,
 }
 impl Default for Demo {
     fn default() -> Self {
@@ -119,23 +121,109 @@ impl Default for Demo {
             profiles,
             volumes,
             current: 0,
-            last: [0, 3],
+            last_by_group: Default::default(),
         }
     }
 }
 impl Demo {
+    pub fn metrics(&self) -> [f32; 4] {
+        let rate: f32 = self
+            .profiles
+            .iter()
+            .filter(|p| p.pod.active())
+            .map(|p| p.hourly)
+            .sum();
+        // The example invoice represents two hours of usage.
+        [124.58, rate * 2., rate, 250.]
+    }
+
+    pub fn can_start_profile(&self) -> bool {
+        let p = self.profile();
+        !p.pod.active() && self.volumes[p.volume].gb.is_some()
+    }
+
+    pub fn permits(&self, op: Op, selected: &[usize]) -> bool {
+        if selected.is_empty() && op != Op::Switch {
+            return false;
+        }
+        match op {
+            Op::Switch => self.can_start_profile() && self.active_on_volume().is_some(),
+            Op::DeleteVolumes => selected.iter().all(|&id| {
+                self.volumes.get(id).is_some_and(|v| v.gb.is_some())
+                    && !self
+                        .profiles
+                        .iter()
+                        .any(|p| p.volume == id && p.pod.active())
+            }),
+            Op::Start => selected.iter().all(|&id| {
+                self.profiles
+                    .get(id)
+                    .is_some_and(|p| p.pod == Pod::Stopped && self.volumes[p.volume].gb.is_some())
+            }),
+            Op::Delete => selected
+                .iter()
+                .all(|&id| self.profiles.get(id).is_some_and(|p| p.pod != Pod::Missing)),
+            Op::Stop | Op::Restart => selected
+                .iter()
+                .all(|&id| self.profiles.get(id).is_some_and(|p| p.pod.active())),
+        }
+    }
+
+    /// Validate the entire selection before changing any item.
+    pub fn execute(&mut self, op: Op, selected: &[usize]) -> Result<(), &'static str> {
+        if !self.permits(op, selected) {
+            return Err("Invalid selection");
+        }
+        match op {
+            Op::Switch => {
+                let active = self.active_on_volume().ok_or("No active pod")?;
+                self.profiles[active].pod = Pod::Missing;
+                self.profiles[self.current].pod = Pod::Running;
+            }
+            Op::DeleteVolumes => {
+                for &id in selected {
+                    self.volumes[id].gb = None;
+                }
+            }
+            Op::Start | Op::Stop | Op::Restart | Op::Delete => {
+                for &id in selected {
+                    let p = &mut self.profiles[id];
+                    p.pod = match op {
+                        Op::Delete => Pod::Missing,
+                        Op::Stop => Pod::Stopped,
+                        Op::Restart if p.engine == "vLLM" => Pod::Offline,
+                        _ => Pod::Running,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn profile(&self) -> &Profile {
         &self.profiles[self.current]
     }
+
+    pub fn last_profile(&self, group: &str) -> Option<usize> {
+        self.last_by_group
+            .get(group)
+            .copied()
+            .or_else(|| self.profiles.iter().position(|p| p.group == group))
+    }
+
     pub fn select(&mut self, index: usize) {
         self.current = index;
-        self.last[usize::from(self.profile().group == GROUPS[1])] = index;
+        self.last_by_group.insert(self.profile().group, index);
     }
+
+    /// A running pod can only be reused on the same volume.
     pub fn active_on_volume(&self) -> Option<usize> {
         self.profiles
             .iter()
             .position(|p| p.pod.active() && p.volume == self.profile().volume)
     }
+
+    /// Navigation can cross group boundaries without reusing a pod.
     pub fn active_navigation_target(&self) -> Option<usize> {
         if self.profile().pod.active() {
             return None;
