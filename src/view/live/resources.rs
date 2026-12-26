@@ -68,7 +68,8 @@ impl App {
                     }
                     let job = self.live.starts.jobs.get(id);
                     let action = |action| {
-                        (pod.permits(action)
+                        (!self.live.transfers.busy(id)
+                            && pod.permits(action)
                             && !(action == Action::Start && job.is_some_and(|j| j.active())))
                         .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
                     };
@@ -79,7 +80,8 @@ impl App {
                         btn(labels.restart, action(Action::Restart)),
                         btn(
                             labels.rename,
-                            Some(Msg::Live(Event::Open(Draft::Rename(id.clone()))))
+                            (!self.live.transfers.busy(id))
+                                .then(|| Msg::Live(Event::Open(Draft::Rename(id.clone()))))
                         ),
                         btn("SSH", ssh.then(|| Msg::Live(Event::Shell(id.clone())))),
                         btn(
@@ -134,6 +136,18 @@ impl App {
                             .map(|p| p.clone())
                             .unwrap_or_default();
                         let stage_text = match stage {
+                            Some(crate::live::relocate::Stage::Local(phase)) => {
+                                use runpod_cockpit::runpod::migration::Phase;
+                                match phase {
+                                    Phase::Prepare => labels.creating_pod.to_owned(),
+                                    Phase::Cpu => labels.cpu_start.to_owned(),
+                                    Phase::Copy(percent) => {
+                                        format!("{} · {percent}%", labels.copying)
+                                    }
+                                    Phase::Verify => labels.local_verify.to_owned(),
+                                    Phase::Activate => labels.local_activate.to_owned(),
+                                }
+                            }
                             Some(crate::live::relocate::Stage::Preparing) => {
                                 labels.preparing.to_owned()
                             }

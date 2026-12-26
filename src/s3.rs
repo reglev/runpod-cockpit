@@ -148,17 +148,22 @@ pub async fn copy_volume(
     .await
 }
 
-async fn copy_between(
+async fn list_objects(
     src: &dyn ObjectStore,
-    dst: &dyn ObjectStore,
-    small_limit: usize,
-    chunk_size: usize,
-    progress: &SharedProgress,
     cancel: &AtomicBool,
-) -> Result<Progress, TransferError> {
+) -> Result<Vec<object_store::ObjectMeta>, TransferError> {
     let mut objects = Vec::new();
     let mut listing = src.list(None);
-    while let Some(item) = listing.next().await {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
+        let Some(item) = listing.next().await else {
+            break;
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
         let meta = item.map_err(map_error)?;
         if !meta
             .location
@@ -168,7 +173,27 @@ async fn copy_between(
             objects.push(meta);
         }
     }
-    if !cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TransferError::Cancelled);
+    }
+    objects.sort_by(|a, b| a.location.cmp(&b.location));
+    Ok(objects)
+}
+
+fn same_etag(left: Option<&str>, right: Option<&str>) -> bool {
+    matches!((left, right), (Some(left), Some(right)) if !left.is_empty() && left == right)
+}
+
+async fn copy_between(
+    src: &dyn ObjectStore,
+    dst: &dyn ObjectStore,
+    small_limit: usize,
+    chunk_size: usize,
+    progress: &SharedProgress,
+    cancel: &AtomicBool,
+) -> Result<Progress, TransferError> {
+    let objects = list_objects(src, cancel).await?;
+    {
         let mut state = progress.lock().map_err(|_| TransferError::Network)?;
         *state = Progress {
             files_total: objects.len(),
@@ -184,8 +209,8 @@ async fn copy_between(
         let path = &meta.location;
         match dst.head(path).await {
             Ok(head) => {
-                let same =
-                    head.size == meta.size && head.e_tag.is_some() && head.e_tag == meta.e_tag;
+                let same = head.size == meta.size
+                    && same_etag(head.e_tag.as_deref(), meta.e_tag.as_deref());
                 if !same {
                     return Err(TransferError::Conflict);
                 }
@@ -204,6 +229,12 @@ async fn copy_between(
             state.verifying = false;
         }
         let fetched = src.get(path).await.map_err(map_error)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
+        if fetched.meta.size != meta.size {
+            return Err(TransferError::Network);
+        }
         let mut stream = match fetched.payload {
             object_store::GetResultPayload::Stream(stream) => stream,
             #[allow(unreachable_patterns)]
@@ -219,6 +250,11 @@ async fn copy_between(
                 let chunk = chunk.map_err(map_error)?;
                 hasher.update(&chunk);
                 bytes.extend_from_slice(&chunk);
+                let mut state = progress.lock().map_err(|_| TransferError::Network)?;
+                state.bytes_done = state.bytes_done.saturating_add(chunk.len() as u64);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TransferError::Cancelled);
             }
             if bytes.len() as u64 != meta.size {
                 return Err(TransferError::Network);
@@ -234,12 +270,14 @@ async fn copy_between(
                 )
                 .await
                 .map_err(map_error)?;
-            if result.e_tag != fetched.meta.e_tag {
-                verify(dst, path, &hasher.finalize(), progress, cancel).await?;
+            let digest = hasher.finalize();
+            if !same_etag(result.e_tag.as_deref(), fetched.meta.e_tag.as_deref()) {
+                verify(dst, path, &digest, progress, cancel).await?;
             }
         } else {
             let upload = dst.put_multipart(path).await.map_err(map_error)?;
             let mut writer = WriteMultipart::new_with_chunk_size(upload, chunk_size);
+            let mut read = 0u64;
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = writer.abort().await;
@@ -249,9 +287,18 @@ async fn copy_between(
                     .wait_for_capacity(2)
                     .await
                     .map_err(|_| TransferError::Network)?;
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = writer.abort().await;
+                    return Err(TransferError::Cancelled);
+                }
                 match stream.next().await {
                     Some(Ok(data)) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = writer.abort().await;
+                            return Err(TransferError::Cancelled);
+                        }
                         hasher.update(&data);
+                        read = read.saturating_add(data.len() as u64);
                         writer.write(&data);
                         let mut state = progress.lock().map_err(|_| TransferError::Network)?;
                         state.bytes_done = state.bytes_done.saturating_add(data.len() as u64);
@@ -263,18 +310,34 @@ async fn copy_between(
                     None => break,
                 }
             }
+            if cancel.load(Ordering::Relaxed) {
+                let _ = writer.abort().await;
+                return Err(TransferError::Cancelled);
+            }
+            if read != meta.size {
+                let _ = writer.abort().await;
+                return Err(TransferError::Network);
+            }
             let result = writer.finish().await.map_err(map_error)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TransferError::Cancelled);
+            }
             let head = dst.head(path).await.map_err(map_error)?;
             if head.size != meta.size {
                 return Err(TransferError::Network);
             }
-            if result.e_tag.is_none() || result.e_tag != fetched.meta.e_tag {
-                verify(dst, path, &hasher.finalize(), progress, cancel).await?;
+            let digest = hasher.finalize();
+            if !same_etag(result.e_tag.as_deref(), fetched.meta.e_tag.as_deref()) {
+                verify(dst, path, &digest, progress, cancel).await?;
             }
         }
         done += 1;
         let mut state = progress.lock().map_err(|_| TransferError::Network)?;
         state.files_done = done;
+    }
+    let final_objects = list_objects(src, cancel).await?;
+    if final_objects != objects {
+        return Err(TransferError::Network);
     }
     Ok(progress.lock().map_err(|_| TransferError::Network)?.clone())
 }
@@ -289,35 +352,227 @@ async fn verify(
     if cancel.load(Ordering::Relaxed) {
         return Err(TransferError::Cancelled);
     }
-    if let Ok(mut state) = progress.lock() {
+    {
+        let mut state = progress.lock().map_err(|_| TransferError::Network)?;
         state.verifying = true;
     }
-    let fetched = dst.get(path).await.map_err(map_error)?;
-    let mut stream = match fetched.payload {
-        object_store::GetResultPayload::Stream(stream) => stream,
-        #[allow(unreachable_patterns)]
-        _ => return Err(TransferError::Network),
-    };
-    let mut hasher = Sha256::new();
-    while let Some(chunk) = stream.next().await {
+    let result = async {
+        let fetched = dst.get(path).await.map_err(map_error)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(TransferError::Cancelled);
         }
-        hasher.update(&chunk.map_err(map_error)?);
+        let mut stream = match fetched.payload {
+            object_store::GetResultPayload::Stream(stream) => stream,
+            #[allow(unreachable_patterns)]
+            _ => return Err(TransferError::Network),
+        };
+        let mut hasher = Sha256::new();
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TransferError::Cancelled);
+            }
+            hasher.update(&chunk.map_err(map_error)?);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
+        if hasher.finalize().as_slice() != expected {
+            return Err(TransferError::Network);
+        }
+        Ok(())
     }
-    if hasher.finalize().as_slice() != expected {
-        return Err(TransferError::Network);
-    }
+    .await;
     if let Ok(mut state) = progress.lock() {
         state.verifying = false;
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use object_store::memory::InMemory;
+    use async_trait::async_trait;
+    use futures_util::StreamExt;
+    use futures_util::stream::BoxStream;
+    use object_store::{
+        GetResult, ListResult, MultipartUpload, ObjectMeta, PutMultipartOptions, PutResult,
+        memory::InMemory,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Debug)]
+    struct TestStore {
+        inner: InMemory,
+        hide_etags: bool,
+        corrupt_writes: bool,
+        cancel_on_first_list: Option<Arc<AtomicBool>>,
+        list_error_after_first: bool,
+        mutate_source_on_get: bool,
+        mutated: AtomicBool,
+        list_items: Arc<AtomicUsize>,
+        get_calls: Arc<AtomicUsize>,
+    }
+
+    impl TestStore {
+        fn new(inner: InMemory) -> Self {
+            Self {
+                inner,
+                hide_etags: false,
+                corrupt_writes: false,
+                cancel_on_first_list: None,
+                list_error_after_first: false,
+                mutate_source_on_get: false,
+                mutated: AtomicBool::new(false),
+                list_items: Default::default(),
+                get_calls: Default::default(),
+            }
+        }
+
+        fn hide_etags(mut self) -> Self {
+            self.hide_etags = true;
+            self
+        }
+
+        fn corrupt_writes(mut self) -> Self {
+            self.corrupt_writes = true;
+            self
+        }
+
+        fn cancel_on_first_list(mut self, cancel: Arc<AtomicBool>) -> Self {
+            self.cancel_on_first_list = Some(cancel);
+            self
+        }
+
+        fn list_error_after_first(mut self) -> Self {
+            self.list_error_after_first = true;
+            self
+        }
+
+        fn mutate_source_on_get(mut self) -> Self {
+            self.mutate_source_on_get = true;
+            self
+        }
+    }
+
+    impl fmt::Display for TestStore {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("test store")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for TestStore {
+        async fn put_opts(
+            &self,
+            location: &ObjectPath,
+            mut payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            if self.corrupt_writes {
+                let mut bytes: Vec<u8> = payload
+                    .iter()
+                    .flat_map(|part| part.iter().copied())
+                    .collect();
+                if let Some(first) = bytes.first_mut() {
+                    *first ^= 0xff;
+                }
+                payload = PutPayload::from_bytes(bytes.into());
+            }
+            let mut result = self.inner.put_opts(location, payload, opts).await?;
+            if self.hide_etags {
+                result.e_tag = None;
+            }
+            Ok(result)
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &ObjectPath,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &ObjectPath,
+            options: object_store::GetOptions,
+        ) -> object_store::Result<GetResult> {
+            self.get_calls.fetch_add(1, Ordering::SeqCst);
+            let mut result = self.inner.get_opts(location, options).await?;
+            if self.hide_etags {
+                result.meta.e_tag = None;
+            }
+            if self.mutate_source_on_get
+                && !self.mutated.swap(true, Ordering::SeqCst)
+                && result.meta.size == 4
+            {
+                self.inner
+                    .put(location, PutPayload::from_static(b"done"))
+                    .await?;
+            }
+            Ok(result)
+        }
+
+        async fn delete(&self, location: &ObjectPath) -> object_store::Result<()> {
+            self.inner.delete(location).await
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&ObjectPath>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            let hide_etags = self.hide_etags;
+            let cancel = self.cancel_on_first_list.clone();
+            let fail = self.list_error_after_first;
+            let count = self.list_items.clone();
+            self.inner
+                .list(prefix)
+                .map(move |item| {
+                    let seen = count.fetch_add(1, Ordering::SeqCst);
+                    if fail && seen >= 1 {
+                        return Err(object_store::Error::Generic {
+                            store: "test",
+                            source: "listing failed".into(),
+                        });
+                    }
+                    match item {
+                        Ok(mut meta) => {
+                            if hide_etags {
+                                meta.e_tag = None;
+                            }
+                            if seen == 0
+                                && let Some(cancel) = &cancel
+                            {
+                                cancel.store(true, Ordering::SeqCst);
+                            }
+                            Ok(meta)
+                        }
+                        Err(error) => Err(error),
+                    }
+                })
+                .boxed()
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&ObjectPath>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy(&self, from: &ObjectPath, to: &ObjectPath) -> object_store::Result<()> {
+            self.inner.copy(from, to).await
+        }
+
+        async fn copy_if_not_exists(
+            &self,
+            from: &ObjectPath,
+            to: &ObjectPath,
+        ) -> object_store::Result<()> {
+            self.inner.copy_if_not_exists(from, to).await
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn transfers_skip_verified_files_and_refuse_to_overwrite_foreign_data() {
@@ -379,6 +634,134 @@ mod tests {
         );
         let head = dst.head(&ObjectPath::from("new.bin")).await.unwrap();
         assert_eq!(head.size, 7);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reports_progress_for_small_files() {
+        let src = InMemory::new();
+        let dst = InMemory::new();
+        src.put(
+            &ObjectPath::from("a.bin"),
+            PutPayload::from_bytes(vec![1u8; 10].into()),
+        )
+        .await
+        .unwrap();
+        src.put(
+            &ObjectPath::from("dir/b.bin"),
+            PutPayload::from_bytes(vec![2u8; 20].into()),
+        )
+        .await
+        .unwrap();
+        let progress: SharedProgress = Default::default();
+        let cancel = AtomicBool::new(false);
+        let result = copy_between(&src, &dst, 64, 16, &progress, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.files_done, 2);
+        assert_eq!(result.files_total, 2);
+        assert_eq!(result.bytes_done, 30);
+        assert_eq!(result.bytes_total, 30);
+        assert!(!result.verifying);
+        assert_eq!(progress.lock().unwrap().bytes_done, 30);
+        assert_eq!(
+            dst.get(&ObjectPath::from("dir/b.bin"))
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap()
+                .as_ref(),
+            vec![2u8; 20].as_slice()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancellation_stops_empty_source_before_listing() {
+        let src = InMemory::new();
+        let dst = InMemory::new();
+        let progress: SharedProgress = Default::default();
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            copy_between(&src, &dst, 64, 16, &progress, &cancel)
+                .await
+                .err(),
+            Some(TransferError::Cancelled)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancellation_stops_while_listing() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let src = TestStore::new(InMemory::new())
+            .cancel_on_first_list(cancel.clone())
+            .list_error_after_first();
+        src.put(&ObjectPath::from("a.bin"), PutPayload::from_static(b"a"))
+            .await
+            .unwrap();
+        src.put(&ObjectPath::from("b.bin"), PutPayload::from_static(b"b"))
+            .await
+            .unwrap();
+        let dst = InMemory::new();
+        let progress: SharedProgress = Default::default();
+        assert_eq!(
+            copy_between(&src, &dst, 64, 16, &progress, cancel.as_ref())
+                .await
+                .err(),
+            Some(TransferError::Cancelled)
+        );
+        assert_eq!(src.list_items.load(Ordering::SeqCst), 1);
+        assert!(dst.list(None).next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn verifies_content_when_etags_are_missing() {
+        let src = TestStore::new(InMemory::new()).hide_etags();
+        let dst = TestStore::new(InMemory::new()).hide_etags();
+        src.put(
+            &ObjectPath::from("small.bin"),
+            PutPayload::from_static(b"same"),
+        )
+        .await
+        .unwrap();
+        let progress: SharedProgress = Default::default();
+        let cancel = AtomicBool::new(false);
+        let result = copy_between(&src, &dst, 64, 16, &progress, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.files_done, 1);
+        // One call for head and one full read for content verification.
+        assert_eq!(dst.get_calls.load(Ordering::SeqCst), 2);
+
+        let corrupt = TestStore::new(InMemory::new())
+            .hide_etags()
+            .corrupt_writes();
+        assert_eq!(
+            copy_between(&src, &corrupt, 64, 16, &progress, &cancel)
+                .await
+                .err(),
+            Some(TransferError::Network)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejects_source_changes_during_copy() {
+        let src = TestStore::new(InMemory::new()).mutate_source_on_get();
+        let dst = InMemory::new();
+        src.put(
+            &ObjectPath::from("file.bin"),
+            PutPayload::from_static(b"same"),
+        )
+        .await
+        .unwrap();
+        let progress: SharedProgress = Default::default();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            copy_between(&src, &dst, 64, 16, &progress, &cancel)
+                .await
+                .err(),
+            Some(TransferError::Network)
+        );
+        assert!(dst.head(&ObjectPath::from("file.bin")).await.is_ok());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use runpod_cockpit::{
     runpod::{
         Error, Snapshot,
         catalog::Offer,
-        migration::{Outcome, Plan},
+        migration::{Outcome, Phase, Plan},
         operations::Change,
     },
     s3::{self, SharedProgress},
@@ -25,6 +25,7 @@ pub struct Relocate {
     pub stage: Arc<Mutex<Stage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
+    pub target: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Clone)]
@@ -33,6 +34,7 @@ pub enum Stage {
     CreatingVolumes,
     Copying(String),
     CreatingPod,
+    Local(Phase),
     Done { pod: String },
     Failed { reason: String },
     Cancelled,
@@ -50,6 +52,13 @@ pub struct Transfers {
 }
 
 impl Transfers {
+    pub fn busy(&self, id: &str) -> bool {
+        self.active.contains_key(id)
+            || self
+                .active
+                .values()
+                .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
+    }
     pub fn running(&self) -> bool {
         !self.active.is_empty()
     }
@@ -67,7 +76,7 @@ impl App {
         pod_id: String,
         plan: Plan,
         offer: Offer,
-        cross_site: bool,
+        copy_disk: bool,
     ) -> Task<Msg> {
         let Some(session) = self.accounts.session.as_ref() else {
             return Task::none();
@@ -78,29 +87,35 @@ impl App {
         let client = session.client.clone();
         let account_id = session.account.id.clone();
         let secret = self.live.transfers.s3_secret.clone();
-        if cross_site && secret.is_none() {
+        if self.live.transfers.busy(&pod_id) {
+            return Task::none();
+        }
+        if plan.needs_s3(&offer) && secret.is_none() {
             self.live.notice = Some(crate::live::Notice::MissingS3);
             return Task::none();
         }
         let progress: SharedProgress = Default::default();
         let stage = Arc::new(Mutex::new(Stage::Preparing));
         let cancel = Arc::new(AtomicBool::new(false));
+        let target = Arc::new(Mutex::new(None));
         self.live.transfers.active.insert(
             pod_id.clone(),
             Relocate {
                 stage: stage.clone(),
                 progress: progress.clone(),
                 cancel: cancel.clone(),
+                target: target.clone(),
             },
         );
         self.live.editor = None;
         let context = Context {
             account_id,
             secret,
-            cross_site,
+            copy_disk,
+            target,
             progress,
             stage: stage.clone(),
-            cancel,
+            cancel: cancel.clone(),
         };
         Task::perform(
             async move {
@@ -116,7 +131,7 @@ impl App {
                         }
                     }
                 }
-                Event::RelocateFinished(pod_id, result)
+                Event::RelocateFinished(pod_id, cancel, result)
             },
             Msg::Live,
         )
@@ -126,7 +141,8 @@ impl App {
 struct Context {
     account_id: String,
     secret: Option<runpod_cockpit::vault::Secret>,
-    cross_site: bool,
+    copy_disk: bool,
+    target: Arc<Mutex<Option<String>>>,
     progress: SharedProgress,
     stage: Arc<Mutex<Stage>>,
     cancel: Arc<AtomicBool>,
@@ -142,14 +158,53 @@ async fn relocate(
     let Context {
         account_id,
         secret,
-        cross_site,
+        copy_disk,
+        target,
         progress,
         stage,
         cancel,
     } = context;
     let mut new_volumes = Vec::new();
     let mut mounts = plan.mounts.clone();
-    if cross_site {
+    if copy_disk {
+        let result = client
+            .copy_local(plan, offer, &cancel, |phase, id| {
+                if let Ok(mut slot) = target.lock() {
+                    *slot = Some(id.to_owned());
+                }
+                if let Ok(mut state) = stage.lock() {
+                    *state = Stage::Local(phase);
+                }
+            })
+            .await;
+        return match result {
+            Ok(id) => Ok((id, new_volumes)),
+            Err(reason) => {
+                let id = target
+                    .lock()
+                    .ok()
+                    .and_then(|v| v.clone())
+                    .unwrap_or_default();
+                Err((format!("{reason} {id}"), new_volumes))
+            }
+        };
+    }
+    if plan.needs_s3(offer) {
+        match client
+            .check_offer(plan, offer)
+            .await
+            .map_err(|e| (format_error(e), vec![]))?
+        {
+            Some(Outcome::AboveLimit(price)) => {
+                return Err((format!("Price is now ${price:.2}/h"), vec![]));
+            }
+            Some(_) => return Err(("No stock at destination".into(), vec![])),
+            None => (),
+        }
+        client
+            .check_source(plan)
+            .await
+            .map_err(|e| (format_error(e), vec![]))?;
         let secret = secret.ok_or_else(|| ("S3 key missing".to_owned(), new_volumes.clone()))?;
         let volumes = snapshot
             .volumes
@@ -165,6 +220,9 @@ async fn relocate(
             }
         }
         for (index, source_id) in sources.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(("Cancelled".into(), new_volumes));
+            }
             let source = volumes
                 .iter()
                 .find(|v| &v.id == source_id)
@@ -192,6 +250,9 @@ async fn relocate(
                 return Err(("No volume ID returned".to_owned(), new_volumes.clone()));
             };
             new_volumes.push(new_id.clone());
+            if cancel.load(Ordering::Relaxed) {
+                return Err(("Cancelled".into(), new_volumes));
+            }
             mapping.insert(source_id.clone(), new_id.clone());
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::Copying(format!("{} → {}", source.name, new_id));
@@ -221,7 +282,7 @@ async fn relocate(
         *state = Stage::CreatingPod;
     }
     let outcome = client
-        .migrate_to(plan, offer, &mounts)
+        .migrate_to(plan, offer, &mounts, &cancel)
         .await
         .map_err(|e| (format!("{e:?}"), new_volumes.clone()))?;
     match outcome {

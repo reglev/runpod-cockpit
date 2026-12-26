@@ -1,13 +1,15 @@
-//! Re-provision a stopped GPU pod using the same network volumes. There is no
-//! public Runpod migration endpoint. This module never deletes a source pod.
+//! Re-provision a stopped GPU pod without deleting the original resources.
+mod local;
 use super::{
     BASE, Error, Gpu, NetworkMount, Pod, Runpod, Snapshot,
     catalog::{Cloud, Offer, Stock},
     operations::{Action, valid_id},
     start::{self, Failure},
 };
+pub use local::Phase;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The non-secret resource identity the user reviewed. Keep it fixed across retries.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +19,9 @@ pub struct Plan {
     pub gpu: Gpu,
     pub cloud: Cloud,
     pub mounts: Vec<NetworkMount>,
+    pub global: Vec<super::GlobalMount>,
+    pub disk: Option<super::LocalDisk>,
+    pub storage_known: bool,
     pub max_hourly: f64,
     name: String,
     started_at: Option<String>,
@@ -24,15 +29,16 @@ pub struct Plan {
 
 impl Plan {
     pub fn from_pod(pod: &Pod) -> Option<Self> {
-        let mounts = pod.mounts.as_ref()?;
+        let empty = super::Mounts::default();
+        let mounts = pod.mounts.as_ref().unwrap_or(&empty);
         if !matches!(pod.status.as_str(), "EXITED" | "ERROR")
             || !pod.permits(Action::Start)
             || pod.locked
             || !valid_id(&pod.id)
-            || mounts.persistent.is_some()
+            || (mounts.persistent.is_some()
+                && (!mounts.network.is_empty() || !mounts.global.is_empty()))
             || !mounts.external.is_empty()
-            || !mounts.global.is_empty()
-            || mounts.network.is_empty()
+            || mounts.global.len() > 1
             || pod.cost <= 0.
         {
             return None;
@@ -49,6 +55,9 @@ impl Plan {
             gpu: pod.gpu.clone()?,
             cloud,
             mounts: mounts.network.clone(),
+            disk: mounts.persistent.clone(),
+            global: mounts.global.clone(),
+            storage_known: pod.mounts.is_some(),
             max_hourly: pod.cost,
             started_at: pod.started_at.clone(),
         })
@@ -56,12 +65,13 @@ impl Plan {
 
     pub fn available(pod: &Pod, data: &Snapshot) -> Option<Self> {
         let plan = Self::from_pod(pod)?;
-        let volumes = data.volumes.as_ref().ok()?;
         let pods = data.pods.as_ref().ok()?;
         let safe = plan.mounts.iter().all(|m| {
-            volumes
-                .iter()
-                .any(|v| v.id == m.volume_id && v.location == plan.location)
+            data.volumes.as_ref().is_ok_and(|volumes| {
+                volumes
+                    .iter()
+                    .any(|v| v.id == m.volume_id && v.location == plan.location)
+            })
         }) && plan.exclusive(pods);
         safe.then_some(plan)
     }
@@ -70,7 +80,12 @@ impl Plan {
         !pods.iter().any(|pod| {
             pod.id != self.source
                 && !matches!(pod.status.as_str(), "EXITED" | "TERMINATED")
-                && self.mounts.iter().any(|m| pod.uses_volume(&m.volume_id))
+                && (self.mounts.iter().any(|m| pod.uses_volume(&m.volume_id))
+                    || pod.mounts.as_ref().is_some_and(|m| {
+                        m.global
+                            .iter()
+                            .any(|g| self.global.iter().any(|v| v.volume_id == g.volume_id))
+                    }))
         })
     }
 
@@ -92,16 +107,12 @@ impl Plan {
         }
     }
 
-    pub fn with_volume(&self, location: &str, volume: &str) -> Option<Self> {
-        if location.is_empty() || !valid_id(volume) {
-            return None;
-        }
-        let mut plan = self.clone();
-        for mount in &mut plan.mounts {
-            mount.volume_id = volume.to_owned();
-        }
-        plan.location = location.to_owned();
-        Some(plan)
+    pub fn automatic(&self) -> bool {
+        self.storage_known && self.disk.is_none()
+    }
+
+    pub fn needs_s3(&self, offer: &Offer) -> bool {
+        !self.mounts.is_empty() && offer.location.id != self.location
     }
 
     fn idempotency_key(&self, offer: &Offer, mounts: &[NetworkMount]) -> String {
@@ -147,10 +158,15 @@ impl Source {
             || self.cluster.is_some()
             || self.stop_at.is_some()
             || mounts.len() != plan.mounts.len()
+            || mounts.iter().zip(&plan.mounts).any(|(dst, src)| {
+                dst.path != src.path
+                    || !valid_id(&dst.volume_id)
+                    || (offer.location.id == plan.location) != (dst.volume_id == src.volume_id)
+            })
             || mounts
                 .iter()
-                .zip(&plan.mounts)
-                .any(|(dst, src)| dst.path != src.path || !valid_id(&dst.volume_id))
+                .enumerate()
+                .any(|(i, m)| mounts[..i].iter().any(|prev| prev.volume_id == m.volume_id))
             || offer.location.id.is_empty()
             || offer.location.availability == Stock::None
         {
@@ -161,9 +177,18 @@ impl Source {
             "image":self.image, "args":self.args,"disk":self.disk,"ports":self.ports,
             "gpu":{"id":offer.id,"count":offer.count},
             "cloud":offer.cloud.code(),"dataCenterIds":[offer.location.id],
-            "mounts":{"network":mounts},
+            "mounts":{},
             "globalNetworking":self.global_networking["enabled"].as_bool().unwrap_or(false),
         });
+        if !mounts.is_empty() {
+            body["mounts"]["network"] = json!(mounts);
+        }
+        if !plan.global.is_empty() {
+            body["mounts"]["global"] = json!(plan.global);
+        }
+        if let Some(disk) = &plan.disk {
+            body["mounts"]["persistent"] = json!(disk);
+        }
         if let Some(registry) = self.registry {
             body["registry"] = Value::String(registry);
         }
@@ -189,8 +214,27 @@ pub enum Outcome {
 }
 
 impl Runpod {
-    pub async fn migrate(&self, plan: &Plan) -> Result<Outcome, Failure> {
+    pub async fn check_source(&self, plan: &Plan) -> Result<(), Error> {
+        self.checked_source(plan).await.map(|_| ())
+    }
+
+    async fn checked_source(&self, plan: &Plan) -> Result<Source, Error> {
         if !valid_id(&plan.source) {
+            return Err(Error::Conflict);
+        }
+        let pods = self.list::<Pod>("pods?includeClusterPods=true").await?;
+        let source: Source = self.get(&format!("pods/{}", plan.source), None).await?;
+        if !plan.exclusive(&pods)
+            || Plan::from_pod(&source.pod).as_ref() != Some(plan)
+            || source.cluster.is_some()
+            || source.stop_at.is_some()
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(source)
+    }
+    pub async fn migrate(&self, plan: &Plan) -> Result<Outcome, Failure> {
+        if !valid_id(&plan.source) || !plan.automatic() {
             return Err(Error::InvalidResponse.into());
         }
         let offers = self.offers(plan.cloud, plan.gpu.count).await?;
@@ -201,7 +245,8 @@ impl Runpod {
             .iter()
             .find(|offer| plan.matches(offer))
             .ok_or(Error::InvalidResponse)?;
-        self.create_replacement(plan, offer, &plan.mounts).await
+        self.create_replacement(plan, offer, &plan.mounts, None, false)
+            .await
     }
 
     /// Provision a replacement at a user-chosen GPU/site. `mounts` point at the
@@ -211,7 +256,30 @@ impl Runpod {
         plan: &Plan,
         chosen: &Offer,
         mounts: &[NetworkMount],
+        cancel: &AtomicBool,
     ) -> Result<Outcome, Failure> {
+        self.provision(plan, chosen, mounts, cancel, false).await
+    }
+
+    async fn provision(
+        &self,
+        plan: &Plan,
+        chosen: &Offer,
+        mounts: &[NetworkMount],
+        cancel: &AtomicBool,
+        staging: bool,
+    ) -> Result<Outcome, Failure> {
+        if let Some(outcome) = self.check_offer(plan, chosen).await? {
+            return Ok(outcome);
+        }
+        self.create_replacement(plan, chosen, mounts, Some(cancel), staging)
+            .await
+    }
+
+    pub async fn check_offer(&self, plan: &Plan, chosen: &Offer) -> Result<Option<Outcome>, Error> {
+        if chosen.location.id.is_empty() || chosen.hourly <= 0. || !chosen.hourly.is_finite() {
+            return Err(Error::Conflict);
+        }
         let offers = self.offers(plan.cloud, plan.gpu.count).await?;
         let Some(offer) = offers.iter().find(|o| {
             o.id == chosen.id
@@ -219,15 +287,15 @@ impl Runpod {
                 && o.count == chosen.count
                 && o.location.id == chosen.location.id
         }) else {
-            return Ok(Outcome::NoStock);
+            return Ok(Some(Outcome::NoStock));
         };
-        if offer.location.availability == Stock::None {
-            return Ok(Outcome::NoStock);
+        if offer.location.availability == Stock::None || offer.hourly <= 0. {
+            return Ok(Some(Outcome::NoStock));
         }
         if offer.hourly > chosen.hourly + 0.00001 {
-            return Ok(Outcome::AboveLimit(offer.hourly));
+            return Ok(Some(Outcome::AboveLimit(offer.hourly)));
         }
-        self.create_replacement(plan, offer, mounts).await
+        Ok(None)
     }
 
     async fn create_replacement(
@@ -235,18 +303,32 @@ impl Runpod {
         plan: &Plan,
         offer: &Offer,
         mounts: &[NetworkMount],
+        cancel: Option<&AtomicBool>,
+        staging: bool,
     ) -> Result<Outcome, Failure> {
-        let pods = self.list::<Pod>("pods?includeClusterPods=true").await?;
-        if !plan.exclusive(&pods) {
+        if !valid_id(&plan.source) {
             return Err(Error::Conflict.into());
         }
-        let source: Source = self.get(&format!("pods/{}", plan.source), None).await?;
-        let body = source.request(plan, offer, mounts)?;
+        let source = self.checked_source(plan).await?;
+        let mut body = source.request(plan, offer, mounts)?;
+        if staging {
+            local::stage(&mut body);
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(Error::Conflict.into());
+        }
         let response = self
             .http
             .post(format!("{BASE}/pods"))
             .bearer_auth(self.key.expose())
-            .header("Idempotency-Key", plan.idempotency_key(offer, mounts))
+            .header(
+                "Idempotency-Key",
+                format!(
+                    "{}-{}",
+                    plan.idempotency_key(offer, mounts),
+                    u8::from(staging)
+                ),
+            )
             .header("Content-Type", "application/json")
             .body(body.to_string())
             .send()
@@ -280,14 +362,23 @@ impl Runpod {
                 .location
                 .as_ref()
                 .is_some_and(|location| location != &offer.location.id)
-            || !replacement
-                .mounts
-                .as_ref()
-                .is_some_and(|m| mounts.iter().all(|v| m.network.contains(v)))
+            || !plan.matches_storage(&replacement, mounts)
         {
             return Err(Error::UnknownOutcome.into());
         }
         Ok(Outcome::Created(Box::new(replacement)))
+    }
+}
+
+impl Plan {
+    fn matches_storage(&self, pod: &Pod, network: &[NetworkMount]) -> bool {
+        let empty = super::Mounts::default();
+        let mounts = pod.mounts.as_ref().unwrap_or(&empty);
+        mounts.persistent == self.disk
+            && mounts.external.is_empty()
+            && mounts.global == self.global
+            && mounts.network.len() == network.len()
+            && network.iter().all(|v| mounts.network.contains(v))
     }
 }
 
@@ -322,6 +413,44 @@ mod tests {
             "env":{"TEST":"fixture-value"}, "registry":null, "cudaVersion":"12.8",
             "globalNetworking":{"enabled":false},"restarts":{"policy":"ALWAYS","count":3,"lastExitCode":0,"terminateOnExit":false}
         })).unwrap()
+    }
+
+    #[test]
+    fn global_or_empty_storage_can_move_without_s3() {
+        for mounts in [
+            json!({}),
+            json!({"global":[{"volumeId":"gsb_test","path":"/models"}]}),
+        ] {
+            let mut src = source();
+            src.pod.mounts = Some(serde_json::from_value(mounts.clone()).unwrap());
+            let snapshot = Snapshot {
+                pods: Ok(vec![src.pod.clone()]),
+                volumes: Err(Error::Forbidden),
+                balance: Ok(1.),
+            };
+            let plan = Plan::available(&src.pod, &snapshot).unwrap();
+            assert!(plan.automatic());
+            let mut offer = sample_offer(&plan);
+            offer.location.id = "EU-CZ-1".into();
+            assert!(!plan.needs_s3(&offer));
+            assert_eq!(src.request(&plan, &offer, &[]).unwrap()["mounts"], mounts);
+        }
+    }
+
+    #[test]
+    fn shared_global_and_external_storage_block_migration() {
+        let mut pod = source().pod;
+        pod.mounts =
+            Some(serde_json::from_value(json!({"global":[{"volumeId":"gsb_test"}]})).unwrap());
+        let mut other = pod.clone();
+        other.id = "other".into();
+        other.status = "RUNNING".into();
+        assert!(!Plan::from_pod(&pod).unwrap().exclusive(&[other]));
+        pod.mounts =
+            Some(serde_json::from_value(json!({"external":[{"volumeId":"ext"}]})).unwrap());
+        assert!(Plan::from_pod(&pod).is_none());
+        pod.mounts = None;
+        assert!(!Plan::from_pod(&pod).unwrap().automatic());
     }
 
     #[test]
@@ -369,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn origin_must_still_be_stopped_and_not_have_local_storage() {
+    fn origin_must_still_be_stopped_and_local_storage_requires_manual_choice() {
         let mut current = source();
         let plan = Plan::from_pod(&current.pod).unwrap();
         let offer = sample_offer(&plan);
@@ -386,7 +515,13 @@ mod tests {
         local.pod.mounts = Some(
             serde_json::from_value(json!({"persistent":{"size":20,"path":"/workspace"}})).unwrap(),
         );
-        assert!(Plan::from_pod(&local.pod).is_none());
+        let plan = Plan::from_pod(&local.pod).unwrap();
+        assert!(!plan.automatic());
+        let body = local.request(&plan, &offer, &[]).unwrap();
+        assert_eq!(
+            body["mounts"],
+            json!({"persistent":{"size":20,"path":"/workspace"}})
+        );
     }
 
     #[test]

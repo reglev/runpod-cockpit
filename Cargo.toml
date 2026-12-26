@@ -31,4 +31,5 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
+async-trait = "0.1"
 iced_test = "0.14"

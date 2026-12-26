@@ -27,6 +27,7 @@ pub enum Edit {
     Mount(Option<String>),
     Ssh(bool),
     AutoMigrate(bool),
+    CopyDisk(bool),
     Confirmation(String),
 }
 
@@ -36,6 +37,7 @@ pub struct Form {
     pub image: String,
     pub selected_image: Option<Template>,
     pub replacement: Option<Offer>,
+    pub migration: Option<runpod_cockpit::runpod::migration::Plan>,
     pub template: bool,
     pub size: String,
     size_edited: bool,
@@ -44,6 +46,7 @@ pub struct Form {
     pub mount: Option<String>,
     pub ssh: bool,
     pub auto_migrate: bool,
+    pub copy_disk: bool,
     pub offer: Option<Offer>,
     pub review: Option<Change>,
     pub review_requested: bool,
@@ -63,6 +66,7 @@ impl Form {
             image: String::new(),
             selected_image: None,
             replacement: None,
+            migration: None,
             template: false,
             size: "20".into(),
             size_edited: false,
@@ -71,6 +75,7 @@ impl Form {
             mount: None,
             ssh: false,
             auto_migrate: false,
+            copy_disk: false,
             offer: None,
             review: None,
             review_requested: false,
@@ -81,6 +86,10 @@ impl Form {
                 let pod = snapshot.pods.as_ref().ok()?.iter().find(|p| p.id == *id)?;
                 form.name = pod.name.clone();
                 form.location = pod.location.clone().unwrap_or_default();
+                if matches!(form.draft, Draft::Pod(_, Action::Start)) {
+                    form.migration =
+                        runpod_cockpit::runpod::migration::Plan::available(pod, snapshot);
+                }
             }
             Draft::Deploy(index) => {
                 let offer = offers.get(*index)?;
@@ -113,6 +122,10 @@ impl Form {
     }
 
     pub fn edit(&mut self, event: Edit, centers: &[Center]) {
+        if let Edit::CopyDisk(value) = event {
+            self.copy_disk = value;
+            return;
+        }
         if let Edit::AutoMigrate(value) = event {
             if matches!(self.draft, Draft::Pod(_, Action::Start)) {
                 self.auto_migrate = value;
@@ -161,7 +174,7 @@ impl Form {
             Edit::Tier(value) => self.tier = value,
             Edit::Mount(id) => self.mount = id,
             Edit::Ssh(enabled) => self.ssh = enabled,
-            Edit::Confirmation(_) | Edit::AutoMigrate(_) => (),
+            Edit::Confirmation(_) | Edit::AutoMigrate(_) | Edit::CopyDisk(_) => (),
         }
     }
 

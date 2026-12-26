@@ -111,7 +111,7 @@ impl App {
                     Notice::RelocationFailed { reason, volumes } => (
                         labels
                             .relocation_failed
-                            .replace("{reason}", reason)
+                            .replace("{reason}", &format!("{reason} · {}", labels.check_pods))
                             .replace(
                                 "{volumes}",
                                 &if volumes.is_empty() {

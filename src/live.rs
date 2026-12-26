@@ -47,16 +47,23 @@ pub enum Event {
     Copy(String),
     Alternatives,
     AlternativesLoaded(Result<Arc<Vec<Offer>>, Error>),
-    S3Loaded(Result<runpod_cockpit::vault::Secret, runpod_cockpit::vault::Error>),
+    S3Loaded(
+        String,
+        Result<runpod_cockpit::vault::Secret, runpod_cockpit::vault::Error>,
+    ),
     S3Input(String),
     SaveS3,
-    S3Saved(Result<(), runpod_cockpit::vault::Error>),
+    S3Saved(String, Result<(), runpod_cockpit::vault::Error>),
     PickOffer(usize),
     ClosePicker,
     ClearOffer,
     CancelRelocation(String),
     OpenEndpoint(String, u16),
-    RelocateFinished(String, Result<(String, Vec<String>), (String, Vec<String>)>),
+    RelocateFinished(
+        String,
+        Arc<std::sync::atomic::AtomicBool>,
+        Result<(String, Vec<String>), (String, Vec<String>)>,
+    ),
 }
 
 pub enum Notice {
@@ -93,7 +100,16 @@ pub struct Dashboard {
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
         match event {
-            Event::S3Loaded(result) => {
+            Event::S3Loaded(id, result) => {
+                if !self
+                    .accounts
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.account.id == id)
+                    || self.live.transfers.s3_secret.is_some()
+                {
+                    return Task::none();
+                }
                 match result {
                     Ok(secret) => {
                         self.live.transfers.s3_secret = Some(secret);
@@ -108,7 +124,15 @@ impl App {
                 self.live.transfers.s3_input = value;
                 return Task::none();
             }
-            Event::S3Saved(result) => {
+            Event::S3Saved(id, result) => {
+                if !self
+                    .accounts
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.account.id == id)
+                {
+                    return Task::none();
+                }
                 if result.is_err() {
                     self.live.transfers.s3_secret = None;
                     self.live.transfers.save_error = true;
@@ -126,6 +150,8 @@ impl App {
                 {
                     if let Some(form) = self.live.editor.as_mut() {
                         form.replacement = Some(offer);
+                        form.copy_disk = false;
+                        form.auto_migrate = false;
                     }
                     self.live.transfers.picking = false;
                 }
@@ -166,10 +192,15 @@ impl App {
                 | Event::Images(ImageEvent::Loaded(_))
                 | Event::AlternativesLoaded(_)
         );
-        if matches!(event, Event::RelocateFinished(..)) {
-            let Event::RelocateFinished(pod, result) = event else {
-                unreachable!()
-            };
+        if let Event::RelocateFinished(pod, token, result) = event {
+            if !live
+                .transfers
+                .active
+                .get(&pod)
+                .is_some_and(|transfer| Arc::ptr_eq(&transfer.cancel, &token))
+            {
+                return Task::none();
+            }
             live.transfers.active.remove(&pod);
             live.notice = Some(match result {
                 Ok((new_pod, volumes)) => Notice::Relocated {
@@ -246,13 +277,25 @@ impl App {
             Event::AlternativesLoaded(result) => match result {
                 Ok(offers) => {
                     live.transfers.alternatives = Some(offers);
-                    if live.transfers.s3_secret.is_none() && !live.transfers.s3_unavailable {
+                    if live
+                        .editor
+                        .as_ref()
+                        .and_then(|f| f.migration.as_ref())
+                        .is_some_and(|plan| !plan.mounts.is_empty())
+                        && live.transfers.s3_secret.is_none()
+                        && !live.transfers.s3_unavailable
+                    {
                         let id = session.account.id.clone();
                         return Task::perform(
                             async move {
-                                runpod_cockpit::vault::load_named("runpod-cockpit.s3", id).await
+                                let result = runpod_cockpit::vault::load_named(
+                                    "runpod-cockpit.s3",
+                                    id.clone(),
+                                )
+                                .await;
+                                Event::S3Loaded(id, result)
                             },
-                            |r| Msg::Live(Event::S3Loaded(r)),
+                            Msg::Live,
                         );
                     }
                 }
@@ -270,9 +313,15 @@ impl App {
                 let id = session.account.id.clone();
                 return Task::perform(
                     async move {
-                        runpod_cockpit::vault::save_named("runpod-cockpit.s3", id, secret).await
+                        let result = runpod_cockpit::vault::save_named(
+                            "runpod-cockpit.s3",
+                            id.clone(),
+                            secret,
+                        )
+                        .await;
+                        Event::S3Saved(id, result)
                     },
-                    |r| Msg::Live(Event::S3Saved(r)),
+                    Msg::Live,
                 );
             }
             Event::Filter(filter) => {
@@ -289,6 +338,10 @@ impl App {
                 live.notice = Some(Notice::Failure(error))
             }
             Event::Open(draft) => {
+                if matches!(&draft, Draft::Pod(id, _) | Draft::Rename(id) if live.transfers.busy(id))
+                {
+                    return Task::none();
+                }
                 live.editor = Form::new(draft, &snapshot, &live.finder.offers, &live.centers)
             }
             Event::Cancel => live.editor = None,
@@ -321,25 +374,32 @@ impl App {
                     .as_ref()
                     .and_then(|form| form.replacement.clone());
                 if let Change::Pod { id, action } = &change {
+                    if live.transfers.busy(id) {
+                        return Task::none();
+                    }
                     if *action == Action::Start {
-                        if let Some(offer) = replacement {
-                            let Some(pod) = snapshot
+                        if migrate || replacement.is_some() {
+                            let reviewed = live.editor.as_ref().and_then(|f| f.migration.as_ref());
+                            let current = snapshot
                                 .pods
                                 .as_ref()
                                 .ok()
-                                .and_then(|pods| pods.iter().find(|p| &p.id == id))
-                            else {
-                                return Task::none();
-                            };
-                            let Some(plan) =
-                                runpod_cockpit::runpod::migration::Plan::available(pod, &snapshot)
-                            else {
+                                .and_then(|pods| pods.iter().find(|pod| &pod.id == id))
+                                .and_then(|pod| {
+                                    runpod_cockpit::runpod::migration::Plan::available(
+                                        pod, &snapshot,
+                                    )
+                                });
+                            let Some(plan) = current.filter(|plan| Some(plan) == reviewed) else {
                                 live.editor = None;
                                 live.notice = Some(Notice::Failure(Error::Conflict));
                                 return Task::none();
                             };
-                            let cross = plan.location != offer.location.id;
-                            return self.begin_relocate(id.clone(), plan, offer, cross);
+                            if let Some(offer) = replacement {
+                                let copy = plan.disk.is_some()
+                                    && live.editor.as_ref().is_some_and(|f| f.copy_disk);
+                                return self.begin_relocate(id.clone(), plan, offer, copy);
+                            }
                         }
                         live.editor = None;
                         return self.update_start(starts::Message::Begin(id.clone(), migrate));

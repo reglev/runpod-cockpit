@@ -617,4 +617,21 @@ fn replacement_picker_opens_and_loads_alternatives() {
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);
+    click(&mut app, labels.select_offer);
+    click(&mut app, labels.migrate_now);
+    assert!(app.live.transfers.busy("source"));
+    let cancel = app.live.transfers.active["source"].cancel.clone();
+    send(
+        &mut app,
+        [
+            Msg::Live(Live::Open(live::Draft::Pod(
+                "source".into(),
+                runpod_cockpit::runpod::operations::Action::Start,
+            ))),
+            Msg::Live(Live::CancelRelocation("source".into())),
+        ],
+    );
+    assert!(app.live.editor.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(app.live.transfers.busy("source"));
 }

@@ -87,23 +87,68 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   GPU-Modell, GPU-Anzahl, Cloud und Datacenter-ID. Bei fehlendem Bestand greift
   das gewählte Retry-Intervall. Liegt der Listenpreis über dem bisherigen
   Compute-Preis, wird die Migration abgebrochen. Der Vergleich ist keine
-  verbindliche Preisgarantie des Anbieters.
-  Ein Ersatz-Pod erhält eine neue ID, die Containerkonfiguration und dieselben
-  Network Volumes an denselben Pfaden. Der alte Pod bleibt gestoppt, mögliche
-  Speicherkosten laufen weiter. Es werden keine Daten der lokalen Containerdisk
-  kopiert. Die Funktion steht für gestoppte GPU-Pods mit exklusiv nutzbaren
-  Network Volumes ohne lokale Volume-Disk zur Verfügung. Sie wechselt weder das
-  Rechenzentrum noch den GPU-Typ und löscht weder Pods noch Volumes.
-- **Ersatz-GPU / anderes Rechenzentrum:** Im Startdialog öffnet **Andere GPU
-  / anderes Rechenzentrum** die Auswahl. Gleiches Rechenzentrum verwendet das
-  bestehende Volume ohne Datenkopie. Für ein anderes Rechenzentrum wird ein
-  neues Network Volume angelegt und über die Runpod S3-API (separater S3-Key
-  im Vault) Datei für Datei kopiert, per Größe/ETag bzw. SHA-256 geprüft und
-  erst danach der Ersatz-Pod erstellt. Der Fortschritt erscheint am Pod, die
-  Übertragung ist abbrechbar. Bei Fehlern bleiben neue Volumes zur Prüfung
-  erhalten. Ein Standortwechsel ist nur in S3-fähigen Rechenzentren möglich
-  und erfordert Schreibzugriff. Es werden keine alten Pods oder Volumes
-  gelöscht.
+  verbindliche Preisgarantie des Anbieters. Ein Ersatz-Pod erhält eine neue ID,
+  die Containerkonfiguration und dieselben Network- bzw. Global Volumes an
+  denselben Pfaden; eine lokale Volume-Disk ist dafür nicht zulässig. Der alte
+  Pod bleibt gestoppt, mögliche Speicherkosten laufen weiter. Die Funktion
+  steht für gestoppte, entsperrte GPU-Pods mit bekanntem Speicherprofil ohne
+  lokale Volume-Disk und ohne externe Volumes zur Verfügung; Network- und
+  Global Volumes dürfen nicht von einem anderen aktiven Pod genutzt werden.
+  Sie wechselt weder das Rechenzentrum noch den GPU-Typ und löscht weder Pods
+  noch Volumes.
+- **Migration / GPU wählen:** Im Startdialog öffnet **Migrieren / GPU wählen**
+  die Zielauswahl. Das Cockpit übernimmt die Containerkonfiguration und wählt
+  das Verfahren anhand des tatsächlichen Speichers. Der Quell-Pod und seine
+  Volumes bleiben immer erhalten.
+  - **Kein persistenter Speicher oder unbekanntes Speicherprofil:** Es wird nur
+    die Konfiguration übernommen; ein neuer Pod startet ohne Daten. Bei
+    unbekanntem Speicherprofil weist das Cockpit darauf hin, dass keine Dateien
+    kopiert werden.
+  - **Network Volume:** Am gleichen Standort wird das vorhandene Volume ohne
+    Datenkopie wiederverwendet. Für ein anderes Rechenzentrum wird ein neues
+    Network Volume angelegt und über die Runpod S3-API (separater S3-Key im
+    Vault) Datei für Datei kopiert. Ein Standortwechsel erfordert ein
+    S3-fähiges Quell- und Ziel-Rechenzentrum sowie Schreibzugriff.
+  - **Global Volume:** Ein vorhandenes Global Volume wird direkt wiederverwendet
+    und nicht kopiert. Es muss exklusiv für den Quell-Pod sein; mehrere Global
+    Volumes oder eine Kombination mit lokaler Volume-Disk werden nicht
+    unterstützt.
+  - **Lokale Volume-Disk:** Standardmäßig wird nur die Konfiguration übernommen;
+    der neue Pod erhält eine leere lokale Volume-Disk. Optional lässt sich die
+    **experimentelle Kopie per CPU-only + rsync** aktivieren (siehe unten).
+- **Experimentelle lokale Volume-Disk-Kopie:** Bei dieser Variante legt das
+  Cockpit den neuen Pod zunächst nur mit einem Wartecontainer und SSH-Zugang
+  an, startet den Quell-Pod über die GraphQL-Mutation `podResumeZeroGpu` im
+  CPU-only-Modus (die Quellanwendung läuft dabei auf CPU) und kopiert die
+  lokale Volume-Disk direkt per SSH/rsync. `rsync -aHx --numeric-ids` erhält
+  Dateirechte, Besitzer, symbolische Links und Hardlinks innerhalb des Mounts;
+  anschließend prüft ein zweiter rsync-Lauf die Dateiinhalte per Prüfsumme.
+  Ein Vergleich der Quellmetadaten vor und nach der Kopie erkennt zusätzlich
+  währenddessen gelöschte und geänderte Dateien. Danach wird der Quell-Pod
+  gestoppt und der Ziel-Pod mit der ursprünglichen Konfiguration gestartet.
+  Voraussetzungen sind Root- und Terminal-Berechtigungen, `rsync`, SSH-Werkzeuge
+  (`ssh`, `ssh-keygen`, `sshd` mit PAM), `/usr/bin/rrsync` im Ziel-Image,
+  Bash und die GNU-Werkzeuge `find`, `sort`, `sha256sum` und `timeout`, ein direkter
+  IPv4-SSH-Endpunkt des Ziel-Pods und ein leerer Mount-Pfad ohne Sonderzeichen.
+  Der CPU-Start ist bei `terminateOnExit` gesperrt. Schreibzugriffe auf die
+  Quelldaten sollten vorher gestoppt werden. Während
+  der Migration können beide Pods Kosten verursachen. Nach Fehlern müssen beide
+  Pods geprüft werden, da Ressourcen weiter abgerechnet werden können. Der
+  Quell-Pod bleibt gestoppt erhalten; es wird nichts automatisch gelöscht.
+- **S3-Grenzen:** Die S3-Übertragung ist nur für Network Volumes und nur
+  zwischen unterstützten Rechenzentren verfügbar. Dateien werden einzeln
+  gestreamt, per Größe und ETag bzw. zusätzlichem SHA-256 geprüft und der
+  Fortschritt erscheint am Pod. Vorhandene Ziele mit gleicher Größe und gleichem
+  ETag werden übersprungen; abweichende vorhandene Ziele führen zum Abbruch
+  statt zum Überschreiben. Auch kleine Dateien werden fortlaufend mitgezählt.
+  Der Abbruch wird beim Auflisten, Kopieren und Prüfen berücksichtigt. Nach der
+  Kopie wird die Quellliste erneut verglichen, um Änderungen zu erkennen; ein
+  eingefrorener Snapshot ist das nicht, daher können gleichzeitige
+  Schreibzugriffe die Kopie verfälschen oder abbrechen. Eine S3-Objektkopie
+  übernimmt außerdem keine Linux-Dateirechte, Eigentümer, symbolischen Links
+  oder sonstigen Dateisystemattribute. Bei Fehlern oder Abbruch bleiben neu
+  angelegte Volumes zur Prüfung erhalten; keine alten Pods oder Volumes werden
+  automatisch gelöscht.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet

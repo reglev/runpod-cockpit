@@ -56,6 +56,7 @@ pub struct Pod {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Ssh {
     pub proxy: Option<SshEndpoint>,
+    pub direct: Option<SshEndpoint>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,15 +105,29 @@ impl Pod {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct Mounts {
-    pub persistent: Option<serde::de::IgnoredAny>,
+    pub persistent: Option<LocalDisk>,
     #[serde(default)]
-    pub global: Vec<serde::de::IgnoredAny>,
+    pub global: Vec<GlobalMount>,
     #[serde(default)]
     pub external: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     pub network: Vec<NetworkMount>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, serde::Serialize)]
+pub struct LocalDisk {
+    pub size: u32,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, serde::Serialize)]
+pub struct GlobalMount {
+    #[serde(rename = "volumeId")]
+    pub volume_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, serde::Serialize)]

@@ -186,14 +186,17 @@ impl App {
                 else {
                     return Task::none();
                 };
-                if !pod.permits(Action::Start) || jobs.jobs.get(&id).is_some_and(Job::active) {
+                if live.transfers.busy(&id)
+                    || !pod.permits(Action::Start)
+                    || jobs.jobs.get(&id).is_some_and(Job::active)
+                {
                     return Task::none();
                 }
                 let delay = jobs.retry.then(|| Duration::from_secs(jobs.seconds));
                 jobs.logs = None;
                 let mut job = Job::new(pod, delay, now);
                 if migrate {
-                    let Some(plan) = Plan::available(pod, snapshot) else {
+                    let Some(plan) = Plan::available(pod, snapshot).filter(Plan::automatic) else {
                         live.notice = Some(super::Notice::Failure(Error::Conflict));
                         return Task::none();
                     };

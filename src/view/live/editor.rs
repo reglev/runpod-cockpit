@@ -30,6 +30,23 @@ impl std::fmt::Display for Mount {
     }
 }
 
+fn storage_label(
+    plan: &runpod_cockpit::runpod::migration::Plan,
+    labels: &crate::i18n::Labels,
+) -> &'static str {
+    if !plan.storage_known {
+        labels.unknown_storage
+    } else if plan.disk.is_some() {
+        labels.local_empty
+    } else if !plan.mounts.is_empty() {
+        labels.same_site
+    } else if !plan.global.is_empty() {
+        labels.global_storage
+    } else {
+        labels.empty_storage
+    }
+}
+
 impl App {
     pub(super) fn live_editor<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
@@ -128,14 +145,16 @@ impl App {
             labels.delete_final
         } else if deploy {
             labels.create_now
+        } else if form.replacement.is_some() {
+            labels.migrate_now
         } else {
             labels.confirm
         };
-        let needs_s3 = form
-            .replacement
-            .as_ref()
-            .is_some_and(|offer| offer.location.id != form.location)
-            && self.live.transfers.s3_secret.is_none();
+        let needs_s3 = form.replacement.as_ref().is_some_and(|offer| {
+            form.migration
+                .as_ref()
+                .is_some_and(|plan| plan.needs_s3(offer))
+        }) && self.live.transfers.s3_secret.is_none();
         let submit = btn(
             title,
             if needs_s3 {
@@ -187,10 +206,12 @@ impl App {
             };
             let mut shown = 0;
             for (index, offer) in offers.iter().enumerate() {
-                if offer.location.availability == runpod_cockpit::runpod::catalog::Stock::None {
+                if offer.location.id.is_empty()
+                    || offer.location.availability == runpod_cockpit::runpod::catalog::Stock::None
+                {
                     continue;
                 }
-                let cross = offer.location.id != plan.location;
+                let cross = plan.needs_s3(offer);
                 let blocked = cross
                     && (!runpod_cockpit::s3::s3_supported(&offer.location.id)
                         || !runpod_cockpit::s3::s3_supported(&plan.location));
@@ -201,7 +222,7 @@ impl App {
                         labels.new_site
                     }
                 } else {
-                    labels.same_site
+                    storage_label(plan, labels)
                 };
                 shown += 1;
                 rows = rows.push(
@@ -442,35 +463,54 @@ impl App {
                                 ))
                                 .push(text(labels.seconds));
                         }
-                        body = body.push(options);
+                        if form.replacement.is_none() {
+                            body = body.push(options);
+                        }
                         let plan = runpod_cockpit::runpod::migration::Plan::available(p, snapshot);
                         if let Some(plan) = &plan {
-                            body = body.push(
-                                checkbox(form.auto_migrate)
-                                    .label(labels.auto_migrate)
-                                    .on_toggle(|v| edit(Edit::AutoMigrate(v))),
-                            );
-                            if form.auto_migrate {
-                                let volumes = plan
-                                    .mounts
-                                    .iter()
-                                    .map(|m| format!("{} → {}", m.volume_id, m.path))
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                body = body
-                                    .push(
-                                        text(format!(
-                                            "{} × {} · {} · {} · ≤ ${:.2}/h\n{volumes}",
-                                            plan.gpu.count,
-                                            plan.gpu.id,
-                                            plan.location,
-                                            plan.cloud,
-                                            plan.max_hourly
-                                        ))
-                                        .color(self.design.colors().accent)
-                                        .size(14),
-                                    )
-                                    .push(text(labels.migration_hint).size(14));
+                            if let Some(disk) = &plan.disk {
+                                body = body.push(text(format!(
+                                    "Volume Disk · {} GB · {}",
+                                    disk.size, disk.path
+                                )));
+                            }
+                            if !plan.global.is_empty() {
+                                body = body.push(text(labels.global_storage));
+                            }
+                            if plan.mounts.is_empty()
+                                && plan.global.is_empty()
+                                && plan.disk.is_none()
+                            {
+                                body = body.push(text(storage_label(plan, labels)).color(GOLD));
+                            }
+                            if plan.automatic() && form.replacement.is_none() {
+                                body = body.push(
+                                    checkbox(form.auto_migrate)
+                                        .label(labels.auto_migrate)
+                                        .on_toggle(|v| edit(Edit::AutoMigrate(v))),
+                                );
+                                if form.auto_migrate {
+                                    let volumes = plan
+                                        .mounts
+                                        .iter()
+                                        .map(|m| format!("{} → {}", m.volume_id, m.path))
+                                        .collect::<Vec<_>>()
+                                        .join(" · ");
+                                    body = body
+                                        .push(
+                                            text(format!(
+                                                "{} × {} · {} · {} · ≤ ${:.2}/h\n{volumes}",
+                                                plan.gpu.count,
+                                                plan.gpu.id,
+                                                plan.location,
+                                                plan.cloud,
+                                                plan.max_hourly
+                                            ))
+                                            .color(self.design.colors().accent)
+                                            .size(14),
+                                        )
+                                        .push(text(labels.migration_hint).size(14));
+                                }
                             }
                         } else {
                             body = body.push(text(labels.no_migration).color(MUTED).size(14));
@@ -482,7 +522,24 @@ impl App {
                             );
                         }
                         if let (Some(plan), Some(offer)) = (&plan, &form.replacement) {
-                            let cross = offer.location.id != plan.location;
+                            let cross = plan.needs_s3(offer);
+                            if plan.disk.is_some() {
+                                body = body
+                                    .push(
+                                        checkbox(form.copy_disk)
+                                            .label(labels.local_copy)
+                                            .on_toggle(|v| edit(Edit::CopyDisk(v))),
+                                    )
+                                    .push(
+                                        text(if form.copy_disk {
+                                            labels.local_warn
+                                        } else {
+                                            labels.local_empty
+                                        })
+                                        .color(GOLD)
+                                        .size(14),
+                                    );
+                            }
                             body = body
                                 .push(
                                     text(format!(
@@ -498,8 +555,10 @@ impl App {
                                         offer.hourly,
                                         if cross {
                                             labels.new_site
+                                        } else if form.copy_disk {
+                                            labels.local_copy
                                         } else {
-                                            labels.same_site
+                                            storage_label(plan, labels)
                                         }
                                     ))
                                     .color(self.design.colors().accent),

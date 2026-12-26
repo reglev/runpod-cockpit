@@ -5,7 +5,7 @@ mod es;
 mod labels;
 
 use crate::{Design, Op, Pod, settings};
-use labels::Labels;
+pub(crate) use labels::Labels;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
