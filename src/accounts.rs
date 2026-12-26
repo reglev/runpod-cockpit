@@ -108,16 +108,22 @@ pub struct Accounts {
 impl Accounts {
     pub fn new() -> Self {
         let saved = vault::accounts();
+        let config_available = runpodctl::available();
+        let accounts = saved.as_ref().map_or(&[][..], Vec::as_slice);
+        // Start on the connecting screen whenever an automatic target exists,
+        // so the login form is never rendered for a single startup frame.
+        let connecting =
+            auto_target(&settings::read("connection"), accounts, config_available).is_some();
         Self {
             screen: Screen::Setup,
             error: saved.as_ref().err().copied().map(Error::Vault),
             saved: saved.unwrap_or_default(),
-            config_available: runpodctl::available(),
+            config_available,
             form: Form::default(),
             session: None,
             removal: None,
             busy: false,
-            connecting: false,
+            connecting,
         }
     }
 
@@ -141,6 +147,7 @@ impl Accounts {
     /// the demo, so switching connections stays under user control.
     pub fn auto_connect(&mut self) -> Task<Event> {
         if self.busy || self.session.is_some() || self.screen != Screen::Setup {
+            self.connecting = false;
             return Task::none();
         }
         let preference = settings::read("connection");
