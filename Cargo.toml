@@ -1,0 +1,10 @@
+[package]
+name = "runpod-cockpit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "x11", "wayland", "canvas", "image-without-codecs", "tokio", "fira-sans"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+dirs = "6"

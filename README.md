@@ -1,5 +1,21 @@
 # Runpod Cockpit
 
+## Native Rust-UI – interaktive Demo
+
+Auf `feature/rust-port`: mit aktuellem stabilem Rust `cargo run --locked`
+starten. Für ein optimiertes Binary `cargo build --release --locked` verwenden
+(`target/release/runpod-cockpit`, unter Windows mit `.exe`). iced zeichnet
+die Oberfläche nativ mit Tiny Skia. Das Logo ist eingebettet.
+
+Die Demo arbeitet mit lokalen Beispieldaten. Aktionen ändern nur den
+Speicherzustand bis zum nächsten Start; die Designauswahl wird gespeichert.
+Es werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
+Zum Ausprobieren: `llama-local` für den Profilwechsel, `ComfyUI Profile`
+für Start/Abbruch, `Pods → qwen-32b → Neustart` für die Tunnelreparatur.
+Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --locked`.
+
+## Python-Version (`python-final`)
+
 Lokales Desktop-Cockpit (Python 3 + Tkinter, nur Standardbibliothek) für
 Runpod-Deployments. Es steuert die Projekte über deren vorhandene Skripte
 (`up.sh`, `status.sh`, `down.sh`) und bietet eine klare Statuszeile,

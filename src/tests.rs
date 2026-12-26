@@ -1,0 +1,73 @@
+use super::*;
+
+fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
+    for msg in messages {
+        let _ = app.update(msg);
+    }
+}
+
+#[test]
+fn switch_requires_confirmation_and_remembers_group_selection() {
+    let mut app = App::new();
+    send(
+        &mut app,
+        [
+            Msg::Profile("llama-local".into()),
+            Msg::Group(GROUPS[1]),
+            Msg::Group(GROUPS[0]),
+            Msg::Start,
+        ],
+    );
+    assert_eq!(app.data.profile().name, "llama-local");
+    assert_eq!(app.dialog, Some(Dialog::Confirm(Op::Switch, false)));
+    assert_eq!(app.data.profiles[0].pod, Pod::Running);
+    send(&mut app, [Msg::Confirm]);
+    assert_eq!(app.data.profiles[0].pod, Pod::Missing);
+    assert_eq!(app.data.profile().pod, Pod::Running);
+}
+
+#[test]
+fn cancelled_start_cannot_complete_on_later_tick() {
+    let mut app = App::new();
+    send(
+        &mut app,
+        [Msg::Group(GROUPS[1]), Msg::Start, Msg::Group(GROUPS[0])],
+    );
+    let later = app.starting.unwrap() + Duration::from_secs(4);
+    send(&mut app, [Msg::Cancel, Msg::Tick(later)]);
+    assert_eq!(app.data.profile().pod, Pod::Stopped);
+    send(
+        &mut app,
+        [Msg::Start, Msg::Tick(later + Duration::from_secs(4))],
+    );
+    assert_eq!(app.data.profile().pod, Pod::Running);
+}
+
+#[test]
+fn volumes_only_grow_and_delete_after_second_confirmation() {
+    let mut app = App::new();
+    send(
+        &mut app,
+        [
+            Msg::Open(Dialog::Resize(1)),
+            Msg::Input("79".into()),
+            Msg::Apply,
+        ],
+    );
+    assert_eq!(app.data.volumes[1].gb, Some(80));
+    send(
+        &mut app,
+        [
+            Msg::Input("100".into()),
+            Msg::Apply,
+            Msg::Open(Dialog::List(List::Volumes)),
+            Msg::Toggle(1, true),
+            Msg::Open(Dialog::Confirm(Op::DeleteVolumes, false)),
+            Msg::Confirm,
+        ],
+    );
+    assert_eq!(app.data.volumes[1].gb, Some(100));
+    send(&mut app, [Msg::Confirm]);
+    assert_eq!(app.data.volumes[1].gb, None);
+    assert!(app.data.volumes[0].gb.is_some());
+}
