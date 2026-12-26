@@ -8,6 +8,7 @@ use std::time::Duration;
 pub mod catalog;
 pub mod images;
 pub mod operations;
+pub mod start;
 
 const BASE: &str = "https://api.runpod.io/v2";
 
@@ -31,6 +32,8 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pod {
+    #[serde(rename = "startedAt")]
+    pub started_at: Option<String>,
     pub ssh: Option<Ssh>,
     #[serde(default)]
     pub actions: Vec<String>,

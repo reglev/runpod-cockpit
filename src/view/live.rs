@@ -77,6 +77,13 @@ impl App {
                 });
             }
             body = body.push(tabs);
+            if self.live.tab != Tab::Pods && self.live.starts.pending() {
+                body = body.push(shortcut_button(
+                    labels.pending_starts,
+                    Shortcut::Navigate(Tab::Pods).label(self.language),
+                    Shortcut::Navigate(Tab::Pods).action(self),
+                ));
+            }
             if let Some(message) = &self.live.notice {
                 let (message, ink) = match message {
                     Notice::Failure(error) => {

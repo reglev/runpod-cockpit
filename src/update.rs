@@ -12,6 +12,7 @@ impl App {
                 }
             }
             Msg::Live(event) => return self.update_live(event),
+            Msg::PodStart(message) => return self.update_start(message),
             Msg::Account(event) => {
                 if matches!(event, crate::accounts::Event::Disconnect) {
                     if self.live.busy {
@@ -81,6 +82,13 @@ impl App {
             Msg::Auto(v) => self.auto = v,
             Msg::Tick(now) => {
                 self.tick(now);
+                if !self.live.busy
+                    && !self.accounts.busy
+                    && self.live.editor.is_none()
+                    && let Some(message) = self.live.starts.due(now)
+                {
+                    return self.update_start(message);
+                }
                 if self.live.tab == crate::live::Tab::Gpus
                     && self.live.finder.auto
                     && self.live.editor.is_none()

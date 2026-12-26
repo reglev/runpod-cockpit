@@ -300,6 +300,27 @@ impl App {
                         "Pod · {} · {} · ${:.2}/h",
                         id, p.status, p.cost
                     )));
+                    if *action == Action::Start && p.gpu.is_some() {
+                        use crate::live::starts::{Message, msg};
+                        let starts = &self.live.starts;
+                        let mut options = row![
+                            checkbox(starts.retry)
+                                .label(labels.retry)
+                                .on_toggle(|v| msg(Message::Retry(v)))
+                        ]
+                        .spacing(9)
+                        .align_y(Center);
+                        if starts.retry {
+                            options = options
+                                .push(pick_list(
+                                    [5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600],
+                                    Some(starts.seconds),
+                                    |delay| msg(Message::Delay(delay)),
+                                ))
+                                .push(text(labels.seconds));
+                        }
+                        body = body.push(options);
+                    }
                 }
                 match action {
                     Action::Terminate => labels.destroy_pod,

@@ -1,0 +1,288 @@
+//! Separate observation (GET) from retries (POST). Only an explicit capacity
+//! refusal can schedule another paid start, never a stale EXITED snapshot.
+use crate::{App, Msg};
+use iced::Task;
+use runpod_cockpit::runpod::{Error, Pod, operations::Action, start::Failure};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Retry(bool),
+    Delay(u64),
+    Begin(String),
+    Due(String),
+    Cancel(String),
+    Result(String, Result<Arc<Pod>, Failure>),
+    Logs(String),
+    Logged(String, Result<Vec<String>, Error>),
+}
+
+pub fn msg(message: Message) -> Msg {
+    Msg::PodStart(message)
+}
+
+pub struct Jobs {
+    pub retry: bool,
+    pub seconds: u64,
+    pub jobs: BTreeMap<String, Job>,
+    pub logs: Option<(String, Result<Vec<String>, Error>)>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            retry: true,
+            seconds: 60,
+            jobs: BTreeMap::new(),
+            logs: None,
+        }
+    }
+}
+
+impl Jobs {
+    pub fn pending(&self) -> bool {
+        self.jobs.values().any(|job| job.next().is_some())
+    }
+
+    pub fn due(&self, now: Instant) -> Option<Message> {
+        self.jobs
+            .iter()
+            .filter_map(|(id, job)| Some((job.next()?, id)))
+            .filter(|(deadline, _)| *deadline <= now)
+            .min()
+            .map(|(_, id)| Message::Due(id.clone()))
+    }
+}
+
+pub struct Job {
+    pub attempt: u32,
+    pub state: State,
+    delay: Option<Duration>,
+    started: Instant,
+    original_start: Option<String>,
+    original_status: String,
+}
+
+pub enum State {
+    Sending,
+    Checking(Instant),
+    Waiting(Instant, String),
+    Failed(Failure),
+    NotRunning,
+    TimedOut,
+    Running,
+}
+
+impl Job {
+    fn new(pod: &Pod, delay: Option<Duration>, now: Instant) -> Self {
+        Self {
+            attempt: 1,
+            state: State::Sending,
+            delay: delay.filter(|_| pod.gpu.is_some()),
+            started: now,
+            original_start: pod.started_at.clone(),
+            original_status: pod.status.clone(),
+        }
+    }
+
+    fn next(&self) -> Option<Instant> {
+        match self.state {
+            State::Checking(at) | State::Waiting(at, _) => Some(at),
+            _ => None,
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.next().is_some() || matches!(self.state, State::Sending)
+    }
+
+    fn receive(&mut self, result: Result<&Pod, Failure>, now: Instant) {
+        let elapsed = now.duration_since(self.started);
+        self.state = match result {
+            Err(Failure::Refused {
+                message,
+                capacity: true,
+            }) => match self.delay {
+                Some(delay) => State::Waiting(now + delay, message),
+                None => State::Failed(Failure::Refused {
+                    message,
+                    capacity: true,
+                }),
+            },
+            Err(error) => State::Failed(error),
+            Ok(pod) => match pod.status.as_str() {
+                "RUNNING" => State::Running,
+                "STARTING" | "PROVISIONING" if elapsed < Duration::from_secs(300) => {
+                    State::Checking(now + Duration::from_secs(5))
+                }
+                "STARTING" | "PROVISIONING" => State::TimedOut,
+                "EXITED" if elapsed < Duration::from_secs(8) => {
+                    State::Checking(now + Duration::from_secs(3))
+                }
+                _ => State::NotRunning,
+            },
+        };
+    }
+}
+
+impl App {
+    pub(crate) fn update_start(&mut self, message: Message) -> Task<Msg> {
+        let Some(session) = self.accounts.session.as_mut() else {
+            return Task::none();
+        };
+        let Some(snapshot) = session.snapshot.as_mut() else {
+            return Task::none();
+        };
+        let live = &mut self.live;
+        let jobs = &mut live.starts;
+        let response = matches!(message, Message::Result(..) | Message::Logged(..));
+        if self.accounts.busy || live.busy != response {
+            return Task::none();
+        }
+        live.busy = false;
+        let now = Instant::now();
+        let (id, retry, observe) = match message {
+            Message::Retry(value) => {
+                jobs.retry = value;
+                return Task::none();
+            }
+            Message::Delay(seconds) => {
+                jobs.seconds = seconds.clamp(5, 3600);
+                return Task::none();
+            }
+            Message::Cancel(id) => {
+                jobs.jobs.remove(&id);
+                return Task::none();
+            }
+            Message::Begin(id) => {
+                let Some(pod) = snapshot
+                    .pods
+                    .as_ref()
+                    .ok()
+                    .and_then(|pods| pods.iter().find(|p| p.id == id))
+                else {
+                    return Task::none();
+                };
+                if !pod.permits(Action::Start) || jobs.jobs.get(&id).is_some_and(Job::active) {
+                    return Task::none();
+                }
+                let delay = jobs.retry.then(|| Duration::from_secs(jobs.seconds));
+                jobs.logs = None;
+                jobs.jobs.insert(id.clone(), Job::new(pod, delay, now));
+                (id, false, false)
+            }
+            Message::Due(id) => {
+                let Some(job) = jobs.jobs.get_mut(&id) else {
+                    return Task::none();
+                };
+                if !job.next().is_some_and(|at| at <= now) {
+                    return Task::none();
+                }
+                let retry = matches!(job.state, State::Waiting(..));
+                if retry {
+                    let unchanged = snapshot.pods.as_ref().is_ok_and(|pods| {
+                        pods.iter().any(|p| {
+                            p.id == id
+                                && p.started_at == job.original_start
+                                && p.status == job.original_status
+                        })
+                    });
+                    if !unchanged {
+                        jobs.jobs.remove(&id);
+                        return Task::none();
+                    }
+                    job.attempt += 1;
+                    job.started = now;
+                }
+                job.state = State::Sending;
+                (id, retry, !retry)
+            }
+            Message::Result(id, result) => {
+                let Some(job) = jobs.jobs.get_mut(&id) else {
+                    return Task::none();
+                };
+                job.receive(result.as_deref().map_err(Clone::clone), now);
+                if let Ok(pod) = result
+                    && let Ok(pods) = &mut Arc::make_mut(snapshot).pods
+                    && let Some(current) = pods.iter_mut().find(|p| p.id == id)
+                {
+                    *current = (*pod).clone();
+                }
+                if matches!(job.state, State::NotRunning) {
+                    jobs.logs = None;
+                    return self.update_start(Message::Logs(id));
+                }
+                return Task::none();
+            }
+            Message::Logs(id) => {
+                if jobs
+                    .logs
+                    .as_ref()
+                    .is_some_and(|(current, _)| current == &id)
+                {
+                    jobs.logs = None;
+                    return Task::none();
+                }
+                live.busy = true;
+                let client = session.client.clone();
+                return Task::perform(
+                    async move {
+                        let lines = client.system_events(&id).await;
+                        Message::Logged(id, lines)
+                    },
+                    msg,
+                );
+            }
+            Message::Logged(id, result) => {
+                jobs.logs = Some((id, result));
+                return Task::none();
+            }
+        };
+        live.busy = true;
+        let client = session.client.clone();
+        let data = snapshot.clone();
+        Task::perform(
+            async move {
+                let result = if observe {
+                    client.pod(&id).await.map_err(Failure::Api)
+                } else {
+                    client.start_pod(&id, &data, retry).await
+                };
+                Message::Result(id, result.map(Arc::new))
+            },
+            msg,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observation_never_reissues_start_for_an_exited_pod_or_uncertain_outcome() {
+        let mut pod: Pod = serde_json::from_str(
+            r#"{"id":"id","name":"test","cost":1,"status":"EXITED","gpu":{"count":1,"id":"GPU"}}"#,
+        )
+        .unwrap();
+        let now = Instant::now();
+        let mut job = Job::new(&pod, Some(Duration::from_secs(60)), now);
+        job.receive(Ok(&pod), now);
+        assert!(matches!(job.state, State::Checking(_)));
+        job.receive(Ok(&pod), now + Duration::from_secs(9));
+        assert!(matches!(job.state, State::NotRunning));
+        assert!(!job.active());
+        pod.status = "PROVISIONING".into();
+        job.receive(Ok(&pod), now);
+        assert!(matches!(job.state, State::Checking(_)));
+        pod.status = "RUNNING".into();
+        job.receive(Ok(&pod), now);
+        assert!(matches!(job.state, State::Running));
+        job.receive(Err(Failure::Api(Error::UnknownOutcome)), now);
+        assert!(!job.active());
+    }
+}

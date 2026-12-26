@@ -6,15 +6,18 @@ use crate::view::{
 use crate::{
     App, Msg,
     accounts::Error,
-    design::{GOLD, GREEN, MUTED},
-    live::{Draft, Event, Tab},
+    design::{GOLD, GREEN, MUTED, RED},
+    live::{
+        Draft, Event, Tab,
+        starts::{Message, State, msg},
+    },
 };
 use iced::{
     Alignment::Center,
     Fill,
     widget::{column, pick_list, row, scrollable, text},
 };
-use runpod_cockpit::runpod::{Snapshot, operations::Action};
+use runpod_cockpit::runpod::{Snapshot, operations::Action, start::Failure};
 
 impl App {
     pub(super) fn live_pods<'a>(&'a self, snapshot: &'a Snapshot) -> Ui<'a> {
@@ -59,9 +62,11 @@ impl App {
                     if running {
                         title = title.push(text(format!("${:.2}/h", pod.cost)).color(GREEN));
                     }
+                    let job = self.live.starts.jobs.get(id);
                     let action = |action| {
-                        pod.permits(action)
-                            .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
+                        (pod.permits(action)
+                            && !(action == Action::Start && job.is_some_and(|j| j.active())))
+                        .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
                     };
                     let ssh = pod.proxy_user().is_some();
                     let buttons = row![
@@ -81,25 +86,88 @@ impl App {
                     ]
                     .spacing(6)
                     .wrap();
-                    list = list.push(panel(
-                        self.design.colors(),
-                        column![
-                            title,
-                            text(format!(
-                                "{}  ·  {}  ·  {}",
-                                id,
-                                gpu,
-                                pod.location.as_deref().unwrap_or("—")
-                            ))
-                            .color(MUTED),
-                            buttons
-                        ]
-                        .spacing(11),
-                    ));
+                    let mut card = column![
+                        title,
+                        text(format!(
+                            "{}  ·  {}  ·  {}",
+                            id,
+                            gpu,
+                            pod.location.as_deref().unwrap_or("—")
+                        ))
+                        .color(MUTED),
+                        buttons,
+                        btn(labels.system_events, Some(msg(Message::Logs(id.clone()))))
+                            .padding([5, 9])
+                    ]
+                    .spacing(11);
+                    if let Some(status) = self.start_status(id) {
+                        card = card.push(status);
+                    }
+                    if let Some((target, lines)) = &self.live.starts.logs
+                        && target == id
+                    {
+                        let detail = match lines {
+                            Ok(lines) if lines.is_empty() => labels.empty.to_owned(),
+                            Ok(lines) => lines.join("\n"),
+                            Err(error) => self.account_error(Error::Api(*error)).to_owned(),
+                        };
+                        card = card.push(
+                            text(detail)
+                                .font(iced::Font::MONOSPACE)
+                                .size(13)
+                                .color(MUTED),
+                        );
+                    }
+                    list = list.push(panel(self.design.colors(), card));
                 }
             }
         }
         scrollable(list.padding([0, 12])).height(Fill).into()
+    }
+
+    fn start_status(&self, id: &str) -> Option<Ui<'_>> {
+        let job = self.live.starts.jobs.get(id)?;
+        let labels = self.language.labels();
+        let (detail, ink) = match &job.state {
+            State::Sending => (labels.working.to_owned(), MUTED),
+            State::Checking(_) => (labels.watching.to_owned(), self.design.colors().secondary),
+            State::Waiting(at, reason) => {
+                let seconds = at
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs_f64()
+                    .ceil();
+                (
+                    format!(
+                        "{} · {} {seconds} s\n{reason}",
+                        labels.no_capacity, labels.next_attempt
+                    ),
+                    GOLD,
+                )
+            }
+            State::Failed(Failure::Api(error)) => {
+                (self.account_error(Error::Api(*error)).to_owned(), RED)
+            }
+            State::Failed(Failure::Refused { message, .. }) => (message.clone(), RED),
+            State::NotRunning => (labels.not_running.to_owned(), GOLD),
+            State::TimedOut => (labels.timed_out.to_owned(), GOLD),
+            State::Running => return None,
+        };
+        let mut line = row![
+            text(format!("{} {} · {detail}", labels.attempt, job.attempt))
+                .color(ink)
+                .width(Fill)
+        ]
+        .spacing(10)
+        .align_y(Center);
+        if !matches!(job.state, State::Sending) {
+            let label = if matches!(job.state, State::Waiting(..)) {
+                labels.end_retry
+            } else {
+                labels.close
+            };
+            line = line.push(btn(label, Some(msg(Message::Cancel(id.to_owned())))));
+        }
+        Some(line.into())
     }
 
     pub(super) fn live_volumes<'a>(&self, snapshot: &'a Snapshot) -> Ui<'a> {

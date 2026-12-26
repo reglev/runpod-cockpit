@@ -65,6 +65,14 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Optional ein Network Volume desselben Standorts unter `/workspace` einbinden.
   Bestehende Pods lassen sich umbenennen und je nach Status starten, stoppen,
   neu starten oder löschen. Stoppen und endgültiges Löschen sind getrennt.
+- **Gestoppten GPU-Pod starten:** Im Startdialog lässt sich die Wiederholung
+  bei expliziter Kapazitätsablehnung aktivieren (Standard: 60 Sekunden).
+  Der Grund und die verbleibende Wartezeit stehen direkt am Pod. **Wiederholung
+  abbrechen** beendet die Schleife. Auch beim Trennen oder Beenden des Cockpits
+  endet sie. Es wird kein Ersatz-Pod erstellt und kein Volume migriert.
+  Bei einer angenommenen Anfrage prüft das Cockpit den Status bis zu fünf
+  Minuten. `EXITED` allein, Kontolimits oder unklare Antworten lösen keinen
+  erneuten Start aus. **Letzte Systemereignisse** fragt das Host-Protokoll ab.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet

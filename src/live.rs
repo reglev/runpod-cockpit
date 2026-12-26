@@ -3,6 +3,7 @@ mod editor;
 mod gpu;
 mod images;
 pub(crate) mod ssh;
+pub(crate) mod starts;
 use crate::{App, Msg, accounts};
 pub use editor::{Draft, Edit, Form};
 pub use gpu::{Filter, Finder, Sort};
@@ -11,6 +12,7 @@ pub use images::{ImageEvent, ImagePicker};
 use runpod_cockpit::runpod::{
     Error,
     catalog::{Center, Offer},
+    operations::{Action, Change},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -53,6 +55,7 @@ pub enum Notice {
 
 #[derive(Default)]
 pub struct Dashboard {
+    pub starts: starts::Jobs,
     pub identities: ssh::Identities,
     pub images: ImagePicker,
     pub tab: Tab,
@@ -149,6 +152,12 @@ impl App {
                 }
                 let client = session.client.clone();
                 live.editor = None;
+                if let Change::Pod { id, action } = &change {
+                    if *action == Action::Start {
+                        return self.update_start(starts::Message::Begin(id.clone()));
+                    }
+                    live.starts.jobs.remove(id);
+                }
                 live.busy = true;
                 return Task::perform(
                     async move { client.apply(&change, &snapshot).await },

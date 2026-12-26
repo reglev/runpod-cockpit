@@ -95,6 +95,65 @@ fn click(app: &mut App, label: &'static str) {
 }
 
 #[test]
+fn live_retry_is_visible_cancellable_and_does_not_recreate_a_pod() {
+    use live::{
+        Event as Live, Tab,
+        starts::{Message, State, msg},
+    };
+    use runpod_cockpit::runpod::start::Failure;
+    use std::sync::Arc;
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let pods=serde_json::from_str(r#"[{"id":"pod1","name":"work","status":"EXITED","actions":["start","terminate"],"cost":0.4,"gpu":{"id":"gpu","count":1}}]"#).unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(pods),
+                volumes: Ok(vec![]),
+                balance: Ok(10.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Pods)),
+        ],
+    );
+    click(&mut app, labels.start);
+    click(&mut app, labels.confirm);
+    assert!(app.live.busy);
+    let refused = || {
+        msg(Message::Result(
+            "pod1".into(),
+            Err(Failure::Refused {
+                message: "HTTP 400 · No GPU available".into(),
+                capacity: true,
+            }),
+        ))
+    };
+    send(&mut app, [refused()]);
+    assert!(!app.live.busy);
+    let job = &app.live.starts.jobs["pod1"];
+    let State::Waiting(at, _) = job.state else {
+        panic!("no retry scheduled")
+    };
+    assert!(app.live.starts.due(at - Duration::from_secs(1)).is_none());
+    assert!(app.live.starts.due(at).is_some());
+    click(&mut app, labels.end_retry);
+    assert!(!app.live.starts.pending());
+    send(&mut app, [msg(Message::Due("pod1".into()))]);
+    assert!(!app.live.busy);
+    click(&mut app, labels.start);
+    send(&mut app, [msg(Message::Retry(false))]);
+    click(&mut app, labels.confirm);
+    send(&mut app, [refused()]);
+    assert!(matches!(
+        app.live.starts.jobs["pod1"].state,
+        State::Failed(_)
+    ));
+    assert!(!app.live.starts.pending());
+}
+
+#[test]
 fn empty_lane_space_navigates_to_the_matching_live_section() {
     let mut app = verified_app();
     app.design = Design::Paper;

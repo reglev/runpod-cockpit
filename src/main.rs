@@ -80,6 +80,7 @@ enum Dialog {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    PodStart(live::starts::Message),
     Shortcut(shortcuts::Shortcut),
     Live(live::Event),
     Account(accounts::Event),
@@ -177,7 +178,7 @@ impl App {
         let period = if self.design != Design::Paper {
             40
         } else if self.accounts.screen == accounts::Screen::Dashboard
-            && self.live.tab == live::Tab::Gpus
+            && (self.live.tab == live::Tab::Gpus || self.live.starts.pending())
         {
             1000
         } else if self.accounts.screen != accounts::Screen::Demo {

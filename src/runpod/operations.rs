@@ -67,7 +67,7 @@ pub enum Change {
     },
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
@@ -202,11 +202,11 @@ impl Change {
 }
 
 impl Runpod {
-    pub async fn apply(
+    pub(super) async fn send_change(
         &self,
         change: &Change,
         snapshot: &Snapshot,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<reqwest::Response, Error> {
         if !change.valid_for(snapshot) {
             return Err(Error::Conflict);
         }
@@ -227,7 +227,15 @@ impl Runpod {
                 .header("Content-Type", "application/json")
                 .body(body.to_string());
         }
-        let response = request.send().await.map_err(|_| Error::UnknownOutcome)?;
+        request.send().await.map_err(|_| Error::UnknownOutcome)
+    }
+
+    pub async fn apply(
+        &self,
+        change: &Change,
+        snapshot: &Snapshot,
+    ) -> Result<Option<String>, Error> {
+        let response = self.send_change(change, snapshot).await?;
         if response.status().is_server_error() {
             return Err(Error::UnknownOutcome);
         }
