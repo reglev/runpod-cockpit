@@ -6,6 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use std::time::Duration;
 
 pub mod catalog;
+pub mod images;
 pub mod operations;
 
 const BASE: &str = "https://api.runpod.io/v2";
@@ -140,7 +141,7 @@ struct Pagination {
 
 #[derive(Deserialize)]
 struct Page<T> {
-    #[serde(rename = "pods", alias = "networkVolumes")]
+    #[serde(rename = "pods", alias = "networkVolumes", alias = "templates")]
     items: Vec<T>,
     pagination: Pagination,
 }

@@ -2,6 +2,7 @@
 use runpod_cockpit::runpod::{
     Snapshot,
     catalog::{Center, Offer},
+    images::Template,
     operations::{Action, Change},
 };
 
@@ -32,8 +33,10 @@ pub struct Form {
     pub draft: Draft,
     pub name: String,
     pub image: String,
+    pub selected_image: Option<Template>,
     pub template: bool,
     pub size: String,
+    size_edited: bool,
     pub location: String,
     pub tier: String,
     pub mount: Option<String>,
@@ -55,8 +58,10 @@ impl Form {
             draft,
             name: String::new(),
             image: String::new(),
+            selected_image: None,
             template: false,
             size: "20".into(),
+            size_edited: false,
             location: String::new(),
             tier: String::new(),
             mount: None,
@@ -111,12 +116,28 @@ impl Form {
         }
         match event {
             Edit::Name(value) => self.name = value,
-            Edit::Image(value) => self.image = value,
+            Edit::Image(value) => {
+                self.image = value;
+                self.selected_image = None;
+            }
             Edit::Template(value) => {
                 self.template = value;
-                self.image.clear();
+                self.image = self
+                    .selected_image
+                    .as_ref()
+                    .map(|item| {
+                        if value {
+                            item.id.clone()
+                        } else {
+                            item.image.clone()
+                        }
+                    })
+                    .unwrap_or_default();
             }
-            Edit::Size(value) => self.size = value,
+            Edit::Size(value) => {
+                self.size = value;
+                self.size_edited = true;
+            }
             Edit::Location(value) => {
                 self.location = value;
                 self.tier = centers
@@ -131,6 +152,21 @@ impl Form {
             Edit::Ssh(enabled) => self.ssh = enabled,
             Edit::Confirmation(_) => (),
         }
+    }
+
+    pub fn choose_image(&mut self, item: &Template, as_template: bool) {
+        self.template = as_template;
+        self.image = if as_template {
+            item.id.clone()
+        } else {
+            item.image.clone()
+        };
+        // Keep a larger user-specified disk, but honor the suggested minimum.
+        if !self.size_edited || self.size.parse::<u32>().unwrap_or_default() < item.disk {
+            self.size = item.disk.max(1).to_string();
+            self.size_edited = false;
+        }
+        self.selected_image = Some(item.clone());
     }
 
     pub fn change(&self) -> Option<Change> {

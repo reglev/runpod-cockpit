@@ -85,21 +85,19 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
     }
 }
 
-#[test]
-fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() {
-    use live::{Edit, Event as Live, Tab};
+fn click(app: &mut App, label: &'static str) {
+    let mut ui =
+        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    ui.click(label).unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.is_empty(), "No action for {label}");
+    send(app, messages);
+}
+
+fn pod_form() -> App {
+    use live::{Event as Live, Tab};
     use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
     use std::sync::Arc;
-
-    fn click(app: &mut App, label: &'static str) {
-        let mut ui =
-            iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
-        ui.click(label).unwrap();
-        let messages: Vec<_> = ui.into_messages().collect();
-        assert!(!messages.is_empty(), "No action for {label}");
-        send(app, messages);
-    }
-
     let mut app = verified_app();
     app.change_language(Language::English);
     let labels = app.language.labels();
@@ -130,6 +128,14 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
         ],
     );
     click(&mut app, labels.deploy);
+    app
+}
+
+#[test]
+fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() {
+    use live::{Edit, Event as Live};
+    let mut app = pod_form();
+    let labels = app.language.labels();
     click(&mut app, labels.review_pod);
     assert!(
         iced_test::simulator(app.view())
@@ -158,6 +164,49 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
     assert!(!app.live.busy);
     click(&mut app, labels.create_now);
     assert!(app.live.busy);
+}
+
+#[test]
+fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
+    use live::{Edit, Event as Live, ImageEvent};
+    use runpod_cockpit::runpod::images::Template;
+    let mut app = pod_form();
+    let labels = app.language.labels();
+    send(
+        &mut app,
+        [Msg::Live(Live::Edit(Edit::Name("studio".into())))],
+    );
+    click(&mut app, labels.browse_images);
+    let templates:Vec<Template>=serde_json::from_str(r#"[
+        {"id":"base","name":"Base","image":"example/base:v1","disk":20,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":32}},
+        {"id":"big","name":"Huge","image":"example/studio:cu128","disk":90,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":80,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":30}},
+        {"id":"small","name":"Studio","image":"example/studio:cu128","disk":50,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":24,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":10}}
+    ]"#).unwrap();
+    let search = || Msg::Live(Live::Images(ImageEvent::Search("STUDIO cu128".into())));
+    send(
+        &mut app,
+        [
+            Msg::Live(Live::Images(ImageEvent::Loaded(Ok(std::sync::Arc::new(
+                templates,
+            ))))),
+            search(),
+        ],
+    );
+    click(&mut app, labels.use_image);
+    let form = app.live.editor.as_ref().unwrap();
+    assert_eq!(form.image, "example/studio:cu128");
+    assert!(!form.template);
+    assert_eq!(form.size, "50");
+    send(&mut app, [Msg::Live(Live::Edit(Edit::Size("100".into())))]);
+    click(&mut app, labels.browse_images);
+    send(&mut app, [search()]);
+    click(&mut app, labels.use_template);
+    let form = app.live.editor.as_ref().unwrap();
+    assert_eq!(form.image, "small");
+    assert!(form.template);
+    assert_eq!(form.name, "studio");
+    assert_eq!(form.size, "100");
+    assert!(form.review.is_none());
 }
 
 #[test]

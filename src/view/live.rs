@@ -1,6 +1,7 @@
 //! Account overview and navigation. Live actions never use demo data.
 mod editor;
 mod gpu;
+mod images;
 mod resources;
 use super::{
     Ui,

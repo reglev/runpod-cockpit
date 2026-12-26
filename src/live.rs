@@ -1,11 +1,13 @@
 //! State and effects for authenticated resource management.
 mod editor;
 mod gpu;
+mod images;
 mod ssh;
 use crate::{App, Msg, accounts};
 pub use editor::{Draft, Edit, Form};
 pub use gpu::{Filter, Finder, Sort};
 use iced::Task;
+pub use images::{ImageEvent, ImagePicker};
 use runpod_cockpit::runpod::{
     Error,
     catalog::{Center, Offer},
@@ -23,6 +25,7 @@ pub enum Tab {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    Images(ImageEvent),
     FindGpus(String),
     Tab(Tab),
     Refresh,
@@ -49,6 +52,7 @@ pub enum Notice {
 
 #[derive(Default)]
 pub struct Dashboard {
+    pub images: ImagePicker,
     pub tab: Tab,
     pub busy: bool,
     pub notice: Option<Notice>,
@@ -68,7 +72,10 @@ impl App {
         let live = &mut self.live;
         let response = matches!(
             event,
-            Event::Offers(_) | Event::Centers(_) | Event::Finished(_)
+            Event::Offers(_)
+                | Event::Centers(_)
+                | Event::Finished(_)
+                | Event::Images(ImageEvent::Loaded(_))
         );
         if self.accounts.busy || live.busy != response {
             return Task::none();
@@ -76,6 +83,7 @@ impl App {
         live.busy = false;
         live.notice = None;
         match event {
+            Event::Images(event) => return live.update_images(event, session),
             Event::FindGpus(location) => {
                 live.tab = Tab::Gpus;
                 live.finder = Finder {

@@ -6,7 +6,7 @@ use crate::view::{
 use crate::{
     App, Msg,
     design::{GOLD, MUTED},
-    live::{Draft, Edit, Event, Form},
+    live::{Draft, Edit, Event, Form, ImageEvent},
 };
 use iced::{
     Alignment::Center,
@@ -33,6 +33,11 @@ impl std::fmt::Display for Mount {
 impl App {
     pub(super) fn live_editor<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
+        if self.live.images.open
+            && let Some(offer) = &form.offer
+        {
+            return self.image_picker(offer);
+        }
         let colors = self.design.colors();
         let account = self
             .accounts
@@ -174,9 +179,17 @@ impl App {
                     offer.hourly
                 )))
                 .push(
-                    checkbox(form.template)
-                        .label(labels.select_template)
-                        .on_toggle(|v| edit(Edit::Template(v))),
+                    row![
+                        checkbox(form.template)
+                            .label(labels.select_template)
+                            .on_toggle(|v| edit(Edit::Template(v))),
+                        gap(),
+                        btn(
+                            labels.browse_images,
+                            Some(Msg::Live(Event::Images(ImageEvent::Browse)))
+                        )
+                    ]
+                    .align_y(Center),
                 )
                 .push(
                     text_input(
@@ -189,7 +202,11 @@ impl App {
                     )
                     .padding(9)
                     .on_input(|s| edit(Edit::Image(s))),
-                )
+                );
+            if let Some(item) = &form.selected_image {
+                body = body.push(text(&item.name).size(14).color(self.design.colors().accent));
+            }
+            body = body
                 .push(
                     row![
                         text(labels.disk).width(Fill),
@@ -295,6 +312,12 @@ impl App {
                 ""
             }
             Draft::Deploy(_) => {
+                if let Some(item) = &form.selected_image {
+                    body = body.push(text(&item.name).color(self.design.colors().accent));
+                    if form.template {
+                        body = body.push(text(&item.image).size(14).color(MUTED));
+                    }
+                }
                 if let Some(gpu) = &form.offer {
                     body = body.push(text(format!(
                         "{} × {} · {} · ${:.2}/h\n{} · {} GB",

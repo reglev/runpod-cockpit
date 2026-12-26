@@ -41,6 +41,12 @@ beendet die Sitzung und führt zurück zur Kontenauswahl.
   auf Klick oder optional alle 60 Sekunden neu abgefragt. Ohne Standortangabe
   liefert Runpod nur eine allgemeine Verfügbarkeit, keine Reservierung.
 - **Pods:** Über eine GPU-Zeile einen Pod mit Image oder Template-ID erstellen.
+  **Images durchsuchen** zeigt offizielle und verifizierte Pod-Vorlagen aus
+  dem Runpod-Katalog, optional auch die Community-Top-100. Die Suche nach
+  Name, Image, Tag und ID läuft innerhalb der gewählten Liste. Die Vorschläge
+  berücksichtigen GPU-Typ und deklarierte VRAM-Anforderungen. **Nur Image**
+  setzt den Docker-Tag, **Vorlage nutzen** übernimmt stattdessen die Template-ID.
+  Die vorgeschlagene Containergröße lässt sich vor der Bestätigung anpassen.
   Optional ein Network Volume desselben Standorts unter `/workspace` einbinden.
   Bestehende Pods lassen sich umbenennen und je nach Status starten, stoppen,
   neu starten oder löschen. Stoppen und endgültiges Löschen sind getrennt.
