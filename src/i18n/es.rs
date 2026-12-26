@@ -248,4 +248,8 @@ pub(super) static LABELS: Labels = Labels {
     layer_done: "Capas listas",
     image_downloaded: "Imagen descargada",
     last_host_error: "Último error del host",
+    profiles_tab: "Perfiles",
+    project_root: "Directorio del proyecto",
+    profile_read_error: "No se puede leer el directorio del proyecto",
+    profile_local: "Configuración local · los nombres de recursos no confirman la asignación",
 };

@@ -248,4 +248,8 @@ pub(super) static LABELS: Labels = Labels {
     layer_done: "Layers ready",
     image_downloaded: "Image downloaded",
     last_host_error: "Last host error",
+    profiles_tab: "Profiles",
+    project_root: "Project directory",
+    profile_read_error: "Cannot read project directory",
+    profile_local: "Local configuration · resource names do not confirm assignment",
 };

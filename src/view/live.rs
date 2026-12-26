@@ -2,6 +2,7 @@
 mod editor;
 mod gpu;
 mod images;
+mod profiles;
 mod resources;
 use super::{
     Ui,
@@ -66,6 +67,7 @@ impl App {
                 (Tab::Pods, "Pods"),
                 (Tab::Volumes, labels.volumes),
                 (Tab::Gpus, labels.gpu_finder),
+                (Tab::Profiles, labels.profiles_tab),
             ] {
                 let shortcut = Shortcut::Navigate(tab);
                 let button =
@@ -76,7 +78,7 @@ impl App {
                     button
                 });
             }
-            body = body.push(tabs);
+            body = body.push(tabs.wrap());
             if self.live.tab != Tab::Pods && self.live.starts.pending() {
                 body = body.push(shortcut_button(
                     labels.pending_starts,
@@ -130,6 +132,7 @@ impl App {
                 Tab::Pods => self.live_pods(snapshot),
                 Tab::Volumes => self.live_volumes(snapshot),
                 Tab::Gpus => self.gpu_finder(snapshot),
+                Tab::Profiles => self.live_profiles(),
             });
             if let Some(form) = &self.live.editor {
                 return stack![

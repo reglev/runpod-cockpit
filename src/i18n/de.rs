@@ -248,4 +248,8 @@ pub(super) static LABELS: Labels = Labels {
     layer_done: "Ebenen bereit",
     image_downloaded: "Image heruntergeladen",
     last_host_error: "Letzter Hostfehler",
+    profiles_tab: "Profile",
+    project_root: "Projektverzeichnis",
+    profile_read_error: "Projektverzeichnis kann nicht gelesen werden",
+    profile_local: "Lokale Konfiguration · Ressourcennamen bestätigen keine Zuordnung",
 };

@@ -3,6 +3,7 @@ mod editor;
 mod gpu;
 mod images;
 pub(crate) mod monitor;
+pub(crate) mod profiles;
 pub(crate) mod relocate;
 pub(crate) mod ssh;
 pub(crate) mod starts;
@@ -25,10 +26,12 @@ pub enum Tab {
     Pods,
     Volumes,
     Gpus,
+    Profiles,
 }
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    Profiles(profiles::Message),
     Observed(Box<monitor::Sample>),
     Images(ImageEvent),
     FindGpus(String),
@@ -88,6 +91,7 @@ pub enum Notice {
 
 #[derive(Default)]
 pub struct Dashboard {
+    pub profiles: profiles::Browser,
     pub monitors: std::collections::BTreeMap<String, monitor::Watch>,
     pub starts: starts::Jobs,
     pub transfers: relocate::Transfers,
@@ -103,6 +107,9 @@ pub struct Dashboard {
 
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
+        if let Event::Profiles(message) = event {
+            return self.live.profiles.update(message);
+        }
         match event {
             Event::Observed(sample) => {
                 self.receive_sample(*sample);
@@ -280,6 +287,9 @@ impl App {
             Event::Tab(tab) => {
                 live.tab = tab;
                 live.editor = None;
+                if tab == Tab::Profiles {
+                    live.profiles.open(&session.account.id);
+                }
                 if tab == Tab::Gpus || (tab == Tab::Volumes && live.centers.is_empty()) {
                     return live.load_catalog(session);
                 }

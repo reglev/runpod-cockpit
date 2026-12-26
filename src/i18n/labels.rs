@@ -247,4 +247,8 @@ pub struct Labels {
     pub layer_done: &'static str,
     pub image_downloaded: &'static str,
     pub last_host_error: &'static str,
+    pub profiles_tab: &'static str,
+    pub project_root: &'static str,
+    pub profile_read_error: &'static str,
+    pub profile_local: &'static str,
 }

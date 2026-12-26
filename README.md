@@ -52,11 +52,25 @@ verfügbare Zeile das Formular zur Pod-Erstellung.
 | Strg+P | Pods |
 | Strg+N | Network Volumes |
 | Strg+G | GPU-Verfügbarkeit |
+| Strg+L | Profile |
 | Strg+R | Aktuelle Ansicht aktualisieren |
 
 Im Demomodus stehen Strg+P, Strg+N und Strg+R zur Verfügung. Offene
 Dialoge haben Vorrang vor Tastenkürzeln.
 
+- **Live-Profile:** Der Tab **Profile** (Strg+L, unter macOS Cmd+L) liest
+  lokale Projektkonfigurationen schreibgeschützt über den gemeinsamen
+  integrierten Rust-Leser; dabei werden keine Projekt-Shell-Skripte
+  ausgeführt. Nach Eingabe des Pfads im Feld **Projektverzeichnis** (z. B.
+  `../runpod-llm` oder `../runpod/comfyui`) lädt **Profile neu laden** die
+  Profile. Verzeichnis und gewählte Gruppe bzw. das gewählte Profil werden
+  pro Konto und Gruppe gemerkt. Der Hinweis **Lokale Konfiguration ·
+  Ressourcennamen bestätigen keine Zuordnung** kennzeichnet lokale
+  Konfigurationsdaten: Gleichnamige Pods oder Volumes sind daraus allein
+  keine bestätigte Zuordnung. Schlägt das Lesen fehl, erscheint
+  **Projektverzeichnis kann nicht gelesen werden**. In dieser Ansicht werden
+  nur lokale Metadaten gelesen; schreibende Live-Aktionen sind noch nicht
+  umgesetzt (siehe [ROADMAP.md](ROADMAP.md)).
 - **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
   Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
   gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.
@@ -197,7 +211,38 @@ Einstellungen bleiben nach dem Neustart erhalten. Voreinstellung ist Deutsch.
 Im Demomodus werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
 Zum Ausprobieren: `llama-local` für den Profilwechsel, `ComfyUI Profile`
 für Start/Abbruch, `Pods → qwen-32b → Neustart` für die Tunnelreparatur.
-Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --locked`.
+Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --workspace --locked`.
+
+### Native Profil-CLIs (Lesepfad)
+
+Die nativen Profil-CLIs im Workspace sind derzeit auf lesende Befehle
+beschränkt (`describe`, `doctor`, `profiles list`, `status`). Sie lesen die
+Konfiguration als Daten und führen keine Projekt-Skripte aus. Beispiele aus
+dem Repository heraus:
+
+```bash
+cargo run -p runpod-profile-cli --bin runpod-llm -- --root ../runpod-llm --json profiles list
+cargo run -p runpod-profile-cli --bin runpod-comfyui -- --root ../runpod/comfyui --json profiles list
+```
+
+Alle drei CLI-Programme ohne Desktop-Oberfläche bauen:
+
+```bash
+cargo build --locked --release -p rp -p runpod-profile-cli
+```
+
+Die Programme liegen danach in `target/release/` (unter Windows mit `.exe`).
+Für ein neues Konto den Schlüssel aus einem Passwortmanager per Pipe an
+`rp accounts add --name Arbeit --key-stdin` übergeben. Der Befehl prüft die
+Identität bei Runpod, speichert den Schlüssel im Betriebssystem-Schlüsselbund
+und lehnt bereits registrierte Konten ab. Eine GUI ist dafür nicht erforderlich.
+`rp accounts list` zeigt die lokal registrierten Konten. Die ausgegebene ID
+für `rp pods list --account ID` oder `rp volumes list --account ID` verwenden.
+`status --profile PROFIL` zeigt die lokale Konfiguration; mit `--account ID`
+und `--pod-id POD` prüft die Profil-CLI zusätzlich den angegebenen Pod.
+Die ID `@root` steht für die LLM-Konfiguration direkt im Projektverzeichnis.
+Der Containerstatus belegt noch nicht, dass ein Modell oder ComfyUI bereit ist.
+Weitere Etappen stehen in [ROADMAP.md](ROADMAP.md).
 
 ### Wo ändere ich was?
 
@@ -209,9 +254,11 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | Fenstergröße, Startwerte und Nachrichten (`Msg`) | [main.rs](src/main.rs) |
 | Kontoeinrichtung und Live-Übersicht | [view/accounts.rs](src/view/accounts.rs), [view/live.rs](src/view/live.rs) |
 | GPU-Suche, Live-Formulare und SSH | [live.rs](src/live.rs), [live/](src/live/), [view/live/](src/view/live/) |
-| Katalogabfragen und REST-Änderungen | [catalog.rs](src/runpod/catalog.rs), [operations.rs](src/runpod/operations.rs) |
+| Katalogabfragen und REST-Änderungen | [crates/core/src/runpod/catalog.rs](crates/core/src/runpod/catalog.rs), [crates/core/src/runpod/operations.rs](crates/core/src/runpod/operations.rs) |
 | Sitzungen und Kontowechsel | [accounts.rs](src/accounts.rs) |
-| UI-unabhängige Dienste für Vault und REST v2 | [vault.rs](src/vault.rs), [runpod.rs](src/runpod.rs) |
+| UI-unabhängige Dienste für Vault, REST v2 und S3 | [crates/core/src/vault.rs](crates/core/src/vault.rs), [crates/core/src/runpod.rs](crates/core/src/runpod.rs), [crates/core/src/s3.rs](crates/core/src/s3.rs) |
+| Gemeinsame Profil-Metadaten und lokaler Leser | [crates/plugin-api/src/lib.rs](crates/plugin-api/src/lib.rs) |
+| Native Profil-CLIs | [crates/profile-cli/src/lib.rs](crates/profile-cli/src/lib.rs) |
 | Kopfzeile, Metriken, Profilauswahl und Konsolen | [view.rs](src/view.rs) |
 | Statusmeldung, Farbe und passende Aktion | [view/status.rs](src/view/status.rs) |
 | Pod- und Volume-Listen, Doppelklick, Mehrfachauswahl | [view/resources.rs](src/view/resources.rs) |
@@ -225,14 +272,18 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | Beispieldaten, Profilzuordnung und Regeln für Aktionen | [demo.rs](src/demo.rs) |
 | Tests der Bedienabläufe | [tests.rs](src/tests.rs) |
 
+Die früheren Module `src/runpod*`, `src/s3.rs` und `src/vault.rs` liegen jetzt
+unter `crates/core/src/`.
+
 **Beispiel: Doppelklick auf einen Pod.** `resource_rows` sendet
 `Msg::ShowProfile(index)`. `update` schließt die Liste und wählt das Profil aus.
 `view` zeigt daraufhin die neue Gruppe, das Profil und den Status an.
 Der Button „Zum aktiven Profil“ sendet dieselbe Nachricht. Der tatsächliche
 Wechsel des laufenden Pods ist eine eigene Aktion (`Op::Switch`) mit Rückfrage.
 
-**Vor einem Commit:** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`
-und `cargo test --locked` ausführen.
+**Vor einem Commit:** `cargo fmt --all --check`,
+`cargo clippy --workspace --locked --all-targets -- -D warnings`
+und `cargo test --workspace --locked` ausführen.
 
 ## Python-Version (`python-final`)
 

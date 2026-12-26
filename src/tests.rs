@@ -94,6 +94,18 @@ fn click(app: &mut App, label: &'static str) {
     send(app, messages);
 }
 
+fn click_offline(app: &mut App, label: &'static str) {
+    let mut ui =
+        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    ui.click(label).unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.is_empty(), "No action for {label}");
+    for message in messages {
+        let task = app.update(message);
+        assert_eq!(task.units(), 0, "Unexpected background action for {label}");
+    }
+}
+
 #[test]
 fn auto_migration_is_opt_in_and_tracks_the_new_pod_without_retrying_the_source() {
     use live::{
@@ -221,6 +233,59 @@ fn live_retry_is_visible_cancellable_and_does_not_recreate_a_pod() {
         State::Failed(_)
     ));
     assert!(!app.live.starts.pending());
+}
+
+#[test]
+fn live_profiles_tab_switches_kind_without_loading_or_mutating_live_state() {
+    use live::Tab;
+    use runpod_plugin_api::Kind;
+    use std::sync::Arc;
+
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let snapshot = Arc::new(Snapshot {
+        pods: Ok(vec![]),
+        volumes: Ok(vec![]),
+        balance: Ok(10.),
+    });
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(snapshot.clone())),
+        ],
+    );
+    let assert_unchanged = |app: &App| {
+        assert!(!app.accounts.busy);
+        assert!(!app.live.busy);
+        assert!(app.live.notice.is_none());
+        assert!(app.live.editor.is_none());
+        assert!(!app.live.starts.pending());
+        assert!(app.live.starts.jobs.is_empty());
+        assert!(app.live.transfers.active.is_empty());
+        assert!(!app.live.transfers.picking);
+        assert!(app.accounts.saved.is_empty());
+        let session = app.accounts.session.as_ref().unwrap();
+        assert_eq!(session.source, accounts::Source::Temporary);
+        assert!(Arc::ptr_eq(session.snapshot.as_ref().unwrap(), &snapshot));
+    };
+
+    click_offline(&mut app, labels.profiles_tab);
+    assert_eq!(app.live.tab, Tab::Profiles);
+    assert_eq!(app.live.profiles.kind, Kind::Llm);
+    assert_unchanged(&app);
+
+    for (kind, label) in [
+        (Kind::Comfyui, labels.comfy),
+        (Kind::Llm, labels.llm),
+        (Kind::Comfyui, labels.comfy),
+    ] {
+        click_offline(&mut app, label);
+        assert_eq!(app.live.tab, Tab::Profiles);
+        assert_eq!(app.live.profiles.kind, kind);
+        assert_unchanged(&app);
+    }
 }
 
 #[test]

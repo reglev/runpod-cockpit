@@ -13,11 +13,12 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Navigate(Tab::Overview),
         Self::Navigate(Tab::Pods),
         Self::Navigate(Tab::Volumes),
         Self::Navigate(Tab::Gpus),
+        Self::Navigate(Tab::Profiles),
         Self::Refresh,
     ];
 
@@ -27,6 +28,7 @@ impl Shortcut {
             Self::Navigate(Tab::Pods) => "P",
             Self::Navigate(Tab::Volumes) => "N",
             Self::Navigate(Tab::Gpus) => "G",
+            Self::Navigate(Tab::Profiles) => "L",
             Self::Refresh => "R",
         }
     }
