@@ -186,5 +186,8 @@ pub(super) static LABELS: Labels = Labels {
     shell_error: "Terminal konnte nicht gestartet werden. Bitte SSH-Befehl kopieren.",
     locked: "Gesperrt",
     ssh_hint: "SSH nutzt den Runpod-Proxy und deine lokalen OpenSSH-Keys.",
+    exit_code: "Exit-Code",
+    ssh_launch_error: "OpenSSH konnte nicht gestartet werden",
+    close_console: "Zum Schließen Enter drücken.",
     updated: "Aktualisiert",
 };

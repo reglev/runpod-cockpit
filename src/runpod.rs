@@ -58,18 +58,21 @@ pub struct SshEndpoint {
     pub port: u16,
 }
 
+pub fn valid_proxy_user(user: &str) -> bool {
+    !user.is_empty()
+        && !user.starts_with('-')
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 impl Pod {
     pub fn proxy_user(&self) -> Option<&str> {
         let endpoint = self.ssh.as_ref()?.proxy.as_ref()?;
         (self.status == "RUNNING"
             && endpoint.host == "ssh.runpod.io"
             && endpoint.port == 22
-            && !endpoint.username.is_empty()
-            && !endpoint.username.starts_with('-')
-            && endpoint
-                .username
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+            && valid_proxy_user(&endpoint.username))
         .then_some(&endpoint.username)
     }
 }

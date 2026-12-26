@@ -32,6 +32,11 @@ fn logo() -> image::RgbaImage {
         .into_rgba8()
 }
 fn main() -> iced::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ssh-console")) {
+        let user = std::env::args_os().nth(2).unwrap_or_default();
+        live::ssh::run_console(&user.to_string_lossy());
+        return Ok(());
+    }
     let img = logo();
     iced::application(App::new, App::update, App::view)
         .title("Runpod Cockpit")

@@ -2,7 +2,7 @@
 mod editor;
 mod gpu;
 mod images;
-mod ssh;
+pub(crate) mod ssh;
 use crate::{App, Msg, accounts};
 pub use editor::{Draft, Edit, Form};
 pub use gpu::{Filter, Finder, Sort};
