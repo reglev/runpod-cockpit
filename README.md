@@ -82,6 +82,14 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Bei einer angenommenen Anfrage prüft das Cockpit den Status bis zu fünf
   Minuten. `EXITED` allein, Kontolimits oder unklare Antworten lösen keinen
   erneuten Start aus. **Letzte Systemereignisse** fragt das Host-Protokoll ab.
+- **Containerstatus:** In der Pod-Liste prüft das Cockpit die Containerlaufzeit
+  getrennt vom Runpod-Status `RUNNING`. Bis zum Start zeigt es Download,
+  Entpacken und die Anzahl fertiger Image-Layer an. Der Balken zählt die von
+  Runpod gemeldeten Layer, nicht übertragene Bytes. Der letzte Hostfehler
+  bleibt auf der Pod-Karte sichtbar, auch wenn weitere Meldungen eintreffen.
+  Bei einer CUDA-Inkompatibilität werden benötigte und verfügbare Version
+  gegenübergestellt. SSH und HTTPS werden erst bei positiver Containerlaufzeit
+  freigeschaltet. Der Dienst im Container kann danach noch Anlaufzeit benötigen.
 - **Automatische Migration** ist pro Start optional. Nur bei einer expliziten
   GPU-Kapazitätsablehnung sucht das Cockpit eine neue Maschine mit identischem
   GPU-Modell, GPU-Anzahl, Cloud und Datacenter-ID. Bei fehlendem Bestand greift

@@ -188,7 +188,10 @@ impl App {
             200
         } else if self.design != Design::Paper {
             40
-        } else if dashboard && (self.live.tab == live::Tab::Gpus || self.live.starts.pending()) {
+        } else if dashboard
+            && (matches!(self.live.tab, live::Tab::Gpus | live::Tab::Pods)
+                || self.live.starts.pending())
+        {
             1000
         } else if self.accounts.screen != accounts::Screen::Demo {
             return Subscription::none();

@@ -5,6 +5,7 @@ use super::{
 };
 use serde::Deserialize;
 use std::time::Duration;
+pub mod progress;
 
 #[derive(Debug, Clone)]
 pub enum Failure {
@@ -79,7 +80,11 @@ fn safe_text(value: &str, key: &str) -> String {
     value
         .split_whitespace()
         .map(|word| {
-            if word.contains("rpa_") || word.to_ascii_lowercase().contains("token=") {
+            if word.contains("rpa_")
+                || word.contains("rps_")
+                || word.to_ascii_lowercase().contains("token=")
+                || word.contains("://")
+            {
                 "[redacted]"
             } else {
                 word
@@ -188,13 +193,21 @@ impl Runpod {
     /// A short, bounded snapshot of host lifecycle events, never container output.
     /// Historical messages are for display only, not evidence for another start.
     pub async fn system_events(&self, id: &str) -> Result<Vec<String>, Error> {
+        self.host_events(id, 24).await
+    }
+
+    pub async fn startup_events(&self, id: &str, initial: bool) -> Result<Vec<String>, Error> {
+        self.host_events(id, if initial { 500 } else { 100 }).await
+    }
+
+    async fn host_events(&self, id: &str, tail: usize) -> Result<Vec<String>, Error> {
         if !valid_id(id) {
             return Err(Error::InvalidResponse);
         }
         let mut response = self
             .http
             .get(format!(
-                "{}/pods/{id}/logs?source=system&tail=8",
+                "{}/pods/{id}/logs?source=system&tail={tail}",
                 super::BASE
             ))
             .bearer_auth(self.key.expose())
@@ -203,11 +216,12 @@ impl Runpod {
             .map_err(|_| Error::Network)?;
         check_status(response.status())?;
         let mut buffer = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while buffer.len() < 64 * 1024 {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
+        const LIMIT: usize = 512 * 1024;
+        while buffer.len() < LIMIT {
             match tokio::time::timeout_at(deadline, response.chunk()).await {
                 Ok(Ok(Some(chunk))) => {
-                    buffer.extend_from_slice(&chunk[..chunk.len().min(64 * 1024 - buffer.len())])
+                    buffer.extend_from_slice(&chunk[..chunk.len().min(LIMIT - buffer.len())])
                 }
                 Ok(Err(_)) => return Err(Error::Network),
                 _ => break,
@@ -228,8 +242,16 @@ fn parse_events(buffer: &[u8], key: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| {
             let event: Line = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
-            (event.source == "system")
-                .then(|| safe_text(&format!("{}  {}", event.ts, event.line), key))
+            if event.source != "system" {
+                return None;
+            }
+            // Docker often nests the actual cause after hundreds of characters of OCI context.
+            let detail = event
+                .line
+                .split_once("nvidia-container-cli:")
+                .map(|(_, cause)| format!("Container error: nvidia-container-cli: {cause}"))
+                .unwrap_or(event.line);
+            Some(safe_text(&format!("{}  {}", event.ts, detail), key))
         })
         .collect()
 }
@@ -275,5 +297,47 @@ mod tests {
     fn log_preview_excludes_container_events_and_redacts_credentials() {
         let data=b"data: {\"source\":\"container\",\"line\":\"private\",\"ts\":\"01\"}\n\ndata: {\"source\":\"system\",\"line\":\"Failed test-key\",\"ts\":\"02\"}\n\n";
         assert_eq!(parse_events(data, "test-key"), ["02 Failed [redacted]"]);
+    }
+
+    #[test]
+    fn parses_long_host_oci_error_and_detects_required_cuda() {
+        let detail = format!(
+            "error starting container: {} nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.2, please update your driver",
+            "x".repeat(420)
+        );
+        let event = serde_json::json!({
+            "source": "system",
+            "line": detail,
+            "ts": "2026-01-01T00:00:00Z",
+        });
+        let data = format!("data: {event}\n\n");
+        let events = parse_events(data.as_bytes(), "test-key");
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("nvidia-container-cli: requirement error"));
+        assert!(events[0].len() <= 400);
+        let mut progress = progress::Progress::default();
+        progress.observe(&events, None);
+        assert_eq!(progress.required_cuda(), Some("13.2"));
+        assert!(progress.last_error.is_some());
+    }
+
+    #[test]
+    fn container_running_requires_running_status_and_positive_uptime() {
+        let pod = |extra: serde_json::Value| -> Pod {
+            let mut value = serde_json::json!({
+                "name": "pod",
+                "id": "pod-id",
+                "status": "RUNNING",
+                "cost": 0.0,
+            });
+            if let (Some(object), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                object.extend(extra.clone());
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        assert!(!pod(serde_json::json!({})).container_running());
+        assert!(!pod(serde_json::json!({"runtime": null})).container_running());
+        assert!(!pod(serde_json::json!({"runtime": {"uptime": 0}})).container_running());
+        assert!(pod(serde_json::json!({"runtime": {"uptime": 1}})).container_running());
     }
 }

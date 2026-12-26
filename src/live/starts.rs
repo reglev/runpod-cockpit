@@ -291,6 +291,11 @@ impl App {
                 );
             }
             Message::Logged(id, result) => {
+                if let Some(watch) = live.monitors.get_mut(&id)
+                    && let Ok(lines) = &result
+                {
+                    watch.lines.clone_from(lines);
+                }
                 jobs.logs = Some((id, result));
                 return Task::none();
             }

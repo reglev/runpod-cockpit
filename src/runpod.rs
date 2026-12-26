@@ -33,6 +33,9 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pod {
+    pub runtime: Option<Runtime>,
+    #[serde(rename = "cudaVersion")]
+    pub cuda_version: Option<String>,
     #[serde(default)]
     pub ports: Vec<String>,
     pub cloud: Option<String>,
@@ -51,6 +54,22 @@ pub struct Pod {
     pub cost: f64,
     #[serde(rename = "dataCenterId")]
     pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Runtime {
+    pub uptime: Option<u64>,
+}
+
+impl Pod {
+    pub fn container_running(&self) -> bool {
+        self.status == "RUNNING"
+            && self
+                .runtime
+                .as_ref()
+                .and_then(|r| r.uptime)
+                .is_some_and(|seconds| seconds > 0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

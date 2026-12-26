@@ -145,7 +145,6 @@ struct Source {
     ports: Vec<String>,
     env: Value,
     registry: Option<String>,
-    cuda_version: Option<String>,
     global_networking: Value,
     restarts: Value,
     cluster: Option<serde::de::IgnoredAny>,
@@ -192,7 +191,7 @@ impl Source {
         if let Some(registry) = self.registry {
             body["registry"] = Value::String(registry);
         }
-        if let Some(version) = self.cuda_version.filter(|s| !s.is_empty()) {
+        if let Some(version) = self.pod.cuda_version.filter(|s| !s.is_empty()) {
             body["gpu"]["minCudaVersion"] = Value::String(version);
         }
         if let Some(settings) = self.restarts.as_object() {

@@ -54,9 +54,21 @@ impl App {
                         .as_ref()
                         .map_or_else(|| "CPU".into(), |gpu| format!("{} × {}", gpu.count, gpu.id));
                     let running = pod.status == "RUNNING";
+                    let ready = self.live.ready(pod);
+                    let watch = self.live.monitors.get(id);
+                    let failed = watch.is_some_and(|w| w.progress.last_error.is_some()) && !ready;
                     let mut title = row![
                         text(&pod.name).size(19).width(Fill),
-                        badge(&pod.status, if running { GREEN } else { MUTED })
+                        badge(
+                            &pod.status,
+                            if ready {
+                                GREEN
+                            } else if running {
+                                GOLD
+                            } else {
+                                MUTED
+                            }
+                        )
                     ]
                     .align_y(Center)
                     .spacing(10);
@@ -73,7 +85,7 @@ impl App {
                             && !(action == Action::Start && job.is_some_and(|j| j.active())))
                         .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
                     };
-                    let ssh = pod.proxy_user().is_some();
+                    let ssh = ready && pod.proxy_user().is_some();
                     let buttons = row![
                         btn(labels.start, action(Action::Start)).style(primary),
                         btn(labels.stop, action(Action::Stop)),
@@ -101,12 +113,74 @@ impl App {
                             pod.location.as_deref().unwrap_or("—")
                         ))
                         .color(MUTED),
-                        buttons,
-                        btn(labels.system_events, Some(msg(Message::Logs(id.clone()))))
-                            .padding([5, 9])
                     ]
                     .spacing(11);
-                    if running {
+                    if running
+                        || matches!(
+                            pod.status.as_str(),
+                            "PROVISIONING" | "STARTING" | "RESTARTING" | "ERROR"
+                        )
+                    {
+                        let (status, ink) = if ready {
+                            (labels.container_ready, GREEN)
+                        } else if failed {
+                            (labels.container_fail, RED)
+                        } else if watch.is_some_and(|w| w.checked) {
+                            (labels.container_wait, GOLD)
+                        } else {
+                            (labels.container_check, MUTED)
+                        };
+                        card = card.push(text(status).color(ink));
+                        if let Some(watch) = watch
+                            && !ready
+                        {
+                            let progress = &watch.progress;
+                            let (downloading, extracting, done, total) = progress.counts();
+                            if progress.image_ready {
+                                card =
+                                    card.push(text(labels.image_downloaded).color(MUTED).size(14));
+                            } else if total > 0 {
+                                let summary = format!(
+                                    "{}: {downloading}  ·  {}: {extracting}  ·  {}: {done}/{total}",
+                                    labels.layer_download, labels.layer_extract, labels.layer_done
+                                );
+                                let bar =
+                                    iced::widget::progress_bar(0.0..=total as f32, done as f32)
+                                        .length(Fill)
+                                        .girth(6);
+                                card = card.push(text(summary).size(14)).push(bar);
+                            }
+                            if let Some(error) = watch.error {
+                                card = card.push(
+                                    text(self.account_error(Error::Api(error)))
+                                        .color(GOLD)
+                                        .size(14),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(watch) = watch
+                        && let Some(error) = &watch.progress.last_error
+                    {
+                        let cause = if let Some(required) = watch.progress.required_cuda() {
+                            labels
+                                .cuda_mismatch
+                                .replace("{required}", required)
+                                .replace("{host}", pod.cuda_version.as_deref().unwrap_or("?"))
+                        } else {
+                            error.clone()
+                        };
+                        card = card.push(
+                            text(format!("{}: {cause}", labels.last_host_error))
+                                .size(15)
+                                .color(if ready { MUTED } else { RED }),
+                        );
+                    }
+                    card = card.push(buttons).push(
+                        btn(labels.system_events, Some(msg(Message::Logs(id.clone()))))
+                            .padding([5, 9]),
+                    );
+                    if ready {
                         let ports = pod.http_ports();
                         if !ports.is_empty() {
                             let mut links = row![text("HTTPS").size(14).color(MUTED)]
@@ -199,16 +273,26 @@ impl App {
                     if let Some((target, lines)) = &self.live.starts.logs
                         && target == id
                     {
-                        let detail = match lines {
-                            Ok(lines) if lines.is_empty() => labels.empty.to_owned(),
-                            Ok(lines) => lines.join("\n"),
-                            Err(error) => self.account_error(Error::Api(*error)).to_owned(),
+                        let detail = if let Some(w) = watch.filter(|w| !w.lines.is_empty()) {
+                            w.lines.join("\n")
+                        } else {
+                            match lines {
+                                Ok(lines) if lines.is_empty() => labels.empty.to_owned(),
+                                Ok(lines) => lines.join("\n"),
+                                Err(error) => self.account_error(Error::Api(*error)).to_owned(),
+                            }
                         };
                         card = card.push(
-                            text(detail)
-                                .font(iced::Font::MONOSPACE)
-                                .size(13)
-                                .color(MUTED),
+                            iced::widget::container(
+                                scrollable(
+                                    text(detail)
+                                        .font(iced::Font::MONOSPACE)
+                                        .size(13)
+                                        .color(MUTED),
+                                )
+                                .anchor_bottom(),
+                            )
+                            .max_height(230),
                         );
                     }
                     list = list.push(panel(self.design.colors(), card));

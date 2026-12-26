@@ -110,6 +110,10 @@ impl App {
                 {
                     return self.update_live(crate::live::Event::Refresh);
                 }
+                if self.live.tab == crate::live::Tab::Pods && !self.live.busy && !self.accounts.busy
+                {
+                    return self.monitor_pods(now);
+                }
             }
             Msg::Clear => {
                 self.entries.clear();

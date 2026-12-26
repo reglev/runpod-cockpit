@@ -2,6 +2,7 @@
 mod editor;
 mod gpu;
 mod images;
+pub(crate) mod monitor;
 pub(crate) mod relocate;
 pub(crate) mod ssh;
 pub(crate) mod starts;
@@ -28,6 +29,7 @@ pub enum Tab {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    Observed(Box<monitor::Sample>),
     Images(ImageEvent),
     FindGpus(String),
     Tab(Tab),
@@ -85,6 +87,7 @@ pub enum Notice {
 
 #[derive(Default)]
 pub struct Dashboard {
+    pub monitors: std::collections::BTreeMap<String, monitor::Watch>,
     pub starts: starts::Jobs,
     pub transfers: relocate::Transfers,
     pub identities: ssh::Identities,
@@ -100,6 +103,10 @@ pub struct Dashboard {
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
         match event {
+            Event::Observed(sample) => {
+                self.receive_sample(*sample);
+                return Task::none();
+            }
             Event::S3Loaded(id, result) => {
                 if !self
                     .accounts
@@ -435,9 +442,8 @@ impl App {
                     .as_ref()
                     .ok()
                     .and_then(|pods| {
-                        pods.iter().find(|p| {
-                            p.id == id && p.status == "RUNNING" && p.http_ports().contains(&port)
-                        })
+                        pods.iter()
+                            .find(|p| p.id == id && live.ready(p) && p.http_ports().contains(&port))
                     })
                     .and_then(|_| runpod_cockpit::runpod::proxy_endpoint(&id, port))
                 else {
@@ -454,6 +460,7 @@ impl App {
                     .as_ref()
                     .ok()
                     .and_then(|pods| pods.iter().find(|p| p.id == *id))
+                    .filter(|p| live.ready(p))
                     .and_then(|p| p.proxy_user());
                 let Some(user) = user else {
                     return Task::none();
