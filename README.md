@@ -53,7 +53,11 @@ beendet die Sitzung und führt zurück zur Kontenauswahl.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet
-  die lokalen OpenSSH-Identitäten, nicht den Runpod-API-Key.
+  einen lokalen SSH-Schlüssel, nicht den Runpod-API-Key. Unter **Pods →
+  SSH-Schlüssel** stehen `~/.runpod/ssh/runpodctl-ssh-key` und der ältere
+  `~/.runpod/ssh/RunPod-Key-Go` zur Auswahl, sofern vorhanden. **OpenSSH**
+  verwendet die normale SSH-Konfiguration samt Agent. Die Auswahl gilt für
+  das Terminal und den kopierten Befehl.
 - **Volumes:** Network Volumes anlegen, umbenennen, vergrößern und löschen.
   Über **GPU-Verfügbarkeit** in einer Volume-Zeile direkt zum Standort springen.
   Das Cockpit prüft vor der Löschung, ob Pods das Volume verwenden.

@@ -185,6 +185,7 @@ pub struct Labels {
     pub shell_error: &'static str,
     pub locked: &'static str,
     pub ssh_hint: &'static str,
+    pub ssh_identity: &'static str,
     pub exit_code: &'static str,
     pub ssh_launch_error: &'static str,
     pub close_console: &'static str,

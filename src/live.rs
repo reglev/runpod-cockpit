@@ -40,6 +40,7 @@ pub enum Event {
     Confirm,
     Finished(Result<Option<String>, Error>),
     Shell(String),
+    Identity(ssh::Identity),
     Copy(String),
 }
 
@@ -52,6 +53,7 @@ pub enum Notice {
 
 #[derive(Default)]
 pub struct Dashboard {
+    pub identities: ssh::Identities,
     pub images: ImagePicker,
     pub tab: Tab,
     pub busy: bool,
@@ -168,6 +170,7 @@ impl App {
                     .update(accounts::Event::Refresh)
                     .map(Msg::Account);
             }
+            Event::Identity(identity) => live.identities.selected = identity,
             Event::Shell(ref id) | Event::Copy(ref id) => {
                 let user = snapshot
                     .pods
@@ -180,9 +183,9 @@ impl App {
                 };
                 if matches!(event, Event::Copy(_)) {
                     live.notice = Some(Notice::Copied);
-                    return iced::clipboard::write(format!("ssh {user}@ssh.runpod.io"));
+                    return iced::clipboard::write(live.identities.selected.clipboard(user));
                 }
-                if ssh::open(user).is_err() {
+                if ssh::open(user, live.identities.selected).is_err() {
                     live.notice = Some(Notice::ShellError);
                 }
             }

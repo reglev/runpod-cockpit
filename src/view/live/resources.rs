@@ -12,20 +12,28 @@ use crate::{
 use iced::{
     Alignment::Center,
     Fill,
-    widget::{column, row, scrollable, text},
+    widget::{column, pick_list, row, scrollable, text},
 };
 use runpod_cockpit::runpod::{Snapshot, operations::Action};
 
 impl App {
-    pub(super) fn live_pods<'a>(&self, snapshot: &'a Snapshot) -> Ui<'a> {
+    pub(super) fn live_pods<'a>(&'a self, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
         let mut list = column![
             row![
-                text(labels.ssh_hint).color(MUTED).size(14),
+                text(labels.ssh_identity).color(MUTED).size(14),
+                pick_list(
+                    self.live.identities.choices.as_slice(),
+                    Some(self.live.identities.selected),
+                    |identity| Msg::Live(Event::Identity(identity))
+                )
+                .padding(8),
                 gap(),
                 btn(labels.deploy, Some(Msg::Live(Event::Tab(Tab::Gpus)))).style(primary)
             ]
-            .align_y(Center)
+            .spacing(10)
+            .align_y(Center),
+            text(labels.ssh_hint).color(MUTED).size(14)
         ]
         .spacing(12);
         match &snapshot.pods {

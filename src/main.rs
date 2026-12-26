@@ -34,7 +34,10 @@ fn logo() -> image::RgbaImage {
 fn main() -> iced::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ssh-console")) {
         let user = std::env::args_os().nth(2).unwrap_or_default();
-        live::ssh::run_console(&user.to_string_lossy());
+        let identity = std::env::args_os()
+            .nth(3)
+            .unwrap_or_else(|| "OpenSSH".into());
+        live::ssh::run_console(&user.to_string_lossy(), &identity.to_string_lossy());
         return Ok(());
     }
     let img = logo();

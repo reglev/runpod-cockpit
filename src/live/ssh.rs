@@ -2,19 +2,96 @@
 //! inherits the terminal directly so prompts, keyboard input and diagnostics work.
 use runpod_cockpit::runpod::valid_proxy_user;
 use std::{
-    io,
+    fmt, io,
+    path::Path,
     process::{Child, Command},
 };
 
-pub(super) fn open(user: &str) -> io::Result<()> {
-    let mut child = launch(user)?;
+/// Only known identity names cross the process boundary. OpenSSH reads the key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Identity {
+    Runpodctl,
+    Legacy,
+    OpenSsh,
+}
+
+impl Identity {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Runpodctl => "runpodctl-ssh-key",
+            Self::Legacy => "RunPod-Key-Go",
+            Self::OpenSsh => "OpenSSH",
+        }
+    }
+
+    fn from_name(value: &str) -> Option<Self> {
+        [Self::Runpodctl, Self::Legacy, Self::OpenSsh]
+            .into_iter()
+            .find(|key| key.name() == value)
+    }
+
+    fn command(self, user: &str) -> Command {
+        let mut ssh = Command::new("ssh");
+        if self != Self::OpenSsh {
+            ssh.args(["-o", "IdentitiesOnly=yes", "-i"])
+                .arg(format!("~/.runpod/ssh/{}", self.name()));
+        }
+        ssh.arg(format!("{user}@ssh.runpod.io"));
+        ssh
+    }
+
+    pub(super) fn clipboard(self, user: &str) -> String {
+        let ssh = self.command(user);
+        let mut parts = vec!["ssh"];
+        parts.extend(ssh.get_args().filter_map(|arg| arg.to_str()));
+        parts.join(" ")
+    }
+}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+pub struct Identities {
+    pub choices: Vec<Identity>,
+    pub selected: Identity,
+}
+
+impl Identities {
+    fn discover(home: Option<&Path>) -> Self {
+        let mut choices = Vec::new();
+        if let Some(home) = home {
+            for key in [Identity::Runpodctl, Identity::Legacy] {
+                if home.join(".runpod/ssh").join(key.name()).is_file() {
+                    choices.push(key);
+                }
+            }
+        }
+        choices.push(Identity::OpenSsh);
+        Self {
+            selected: choices[0],
+            choices,
+        }
+    }
+}
+
+impl Default for Identities {
+    fn default() -> Self {
+        Self::discover(dirs::home_dir().as_deref())
+    }
+}
+
+pub(super) fn open(user: &str, identity: Identity) -> io::Result<()> {
+    let mut child = launch(user, identity.name())?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
 }
 
-pub(crate) fn run_console(user: &str) {
+pub(crate) fn run_console(user: &str, key: &str) {
     #[cfg(target_os = "windows")]
     {
         // SAFETY: the GUI subsystem has no console by default. This takes no
@@ -25,11 +102,9 @@ pub(crate) fn run_console(user: &str) {
     }
 
     let labels = crate::Language::load().labels();
-    if valid_proxy_user(user) {
-        match Command::new("ssh")
-            .arg(format!("{user}@ssh.runpod.io"))
-            .status()
-        {
+    if let Some(identity) = Identity::from_name(key).filter(|_| valid_proxy_user(user)) {
+        eprintln!("{}: {identity}", labels.ssh_identity);
+        match identity.command(user).status() {
             Ok(status) => match status.code() {
                 Some(code) => eprintln!("\nSSH · {}: {code}", labels.exit_code),
                 None => eprintln!("\nSSH · {status}"),
@@ -44,7 +119,7 @@ pub(crate) fn run_console(user: &str) {
 }
 
 #[cfg(target_os = "linux")]
-fn launch(user: &str) -> io::Result<Child> {
+fn launch(user: &str, key: &str) -> io::Result<Child> {
     let executable = std::env::current_exe()?;
     for (terminal, separator) in [
         ("xdg-terminal-exec", "--"),
@@ -58,7 +133,7 @@ fn launch(user: &str) -> io::Result<Child> {
         match Command::new(terminal)
             .arg(separator)
             .arg(&executable)
-            .args(["--ssh-console", user])
+            .args(["--ssh-console", user, key])
             .spawn()
         {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -69,16 +144,16 @@ fn launch(user: &str) -> io::Result<Child> {
 }
 
 #[cfg(target_os = "windows")]
-fn launch(user: &str) -> io::Result<Child> {
+fn launch(user: &str, key: &str) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
-        .args(["--ssh-console", user])
+        .args(["--ssh-console", user, key])
         .spawn()
 }
 
 #[cfg(target_os = "macos")]
-fn launch(user: &str) -> io::Result<Child> {
+fn launch(user: &str, key: &str) -> io::Result<Child> {
     let script = r#"on run argv
-        set commandLine to quoted form of (item 1 of argv) & " --ssh-console " & quoted form of (item 2 of argv)
+        set commandLine to quoted form of (item 1 of argv) & " --ssh-console " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv)
         tell application "Terminal"
             activate
             do script commandLine
@@ -88,5 +163,33 @@ fn launch(user: &str) -> io::Result<Child> {
         .args(["-e", script])
         .arg(std::env::current_exe()?)
         .arg(user)
+        .arg(key)
         .spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_current_cli_identity_and_preserves_openssh_fallback() {
+        let home = tempfile::tempdir().unwrap();
+        let discover = || Identities::discover(Some(home.path()));
+        assert_eq!(discover().selected, Identity::OpenSsh);
+        let folder = home.path().join(".runpod/ssh");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("RunPod-Key-Go"), b"").unwrap();
+        assert_eq!(discover().selected, Identity::Legacy);
+        std::fs::write(folder.join("runpodctl-ssh-key"), b"").unwrap();
+        assert_eq!(discover().selected, Identity::Runpodctl);
+        assert_eq!(
+            discover().selected.clipboard("test"),
+            "ssh -o IdentitiesOnly=yes -i ~/.runpod/ssh/runpodctl-ssh-key test@ssh.runpod.io"
+        );
+        assert_eq!(
+            Identity::OpenSsh.clipboard("test"),
+            "ssh test@ssh.runpod.io"
+        );
+        assert!(Identity::from_name("../other").is_none());
+    }
 }
