@@ -21,7 +21,7 @@ use runpod_cockpit::{
 impl App {
     pub(super) fn account_header(&self, live: bool) -> Ui<'_> {
         let labels = self.language.labels();
-        let activity = if self.accounts.busy {
+        let activity = if self.accounts.busy || self.live.busy {
             Activity::Starting
         } else if live || self.accounts.form.verified.is_some() {
             Activity::Ready
@@ -36,7 +36,7 @@ impl App {
                 .height(58),
             btn(
                 if live { labels.disconnect } else { labels.demo },
-                (!self.accounts.busy).then_some(Msg::Account(if live {
+                (!self.accounts.busy && !self.live.busy).then_some(Msg::Account(if live {
                     Event::Disconnect
                 } else {
                     Event::Demo
@@ -240,6 +240,9 @@ impl App {
     pub(super) fn account_error(&self, error: Error) -> &'static str {
         let labels = self.language.labels();
         match error {
+            Error::Api(runpod::Error::Conflict) => labels.conflict,
+            Error::Api(runpod::Error::Rejected) => labels.rejected,
+            Error::Api(runpod::Error::UnknownOutcome) => labels.uncertain,
             Error::Config(runpod_cockpit::runpodctl::Error::Unreadable) => labels.config_unreadable,
             Error::Config(runpod_cockpit::runpodctl::Error::Invalid) => labels.config_invalid,
             Error::Api(runpod::Error::Authentication) => labels.auth_error,

@@ -4,6 +4,7 @@ mod accounts;
 mod demo;
 mod design;
 mod i18n;
+mod live;
 mod log;
 mod settings;
 #[cfg(test)]
@@ -70,6 +71,7 @@ enum Dialog {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    Live(live::Event),
     Account(accounts::Event),
     Theme(Design),
     Language(Language),
@@ -97,6 +99,7 @@ enum Msg {
     CopySsh(usize),
 }
 struct App {
+    live: live::Dashboard,
     // Main window and data source
     accounts: accounts::Accounts,
     language: Language,
@@ -127,6 +130,7 @@ impl App {
         let img = logo();
         let now = Instant::now();
         let mut app = Self {
+            live: live::Dashboard::default(),
             accounts: accounts::Accounts::new(),
             language: Language::load(),
             design: Design::load(),
@@ -155,6 +159,10 @@ impl App {
     fn subscription(&self) -> Subscription<Msg> {
         let period = if self.design != Design::Paper {
             40
+        } else if self.accounts.screen == accounts::Screen::Dashboard
+            && self.live.tab == live::Tab::Gpus
+        {
+            1000
         } else if self.accounts.screen != accounts::Screen::Demo {
             return Subscription::none();
         } else if self.starting.is_some() {

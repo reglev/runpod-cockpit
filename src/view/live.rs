@@ -1,17 +1,21 @@
-//! Read-only account overview. No demo data or simulated actions are used here.
+//! Account overview and navigation. Live actions never use demo data.
+mod editor;
+mod gpu;
+mod resources;
 use super::{
     Ui,
     components::{badge, btn, gap, panel, primary},
 };
 use crate::{
     App, Msg,
-    accounts::{Error, Event, Source},
+    accounts::{Error, Source},
     design::{GOLD, GREEN, MUTED},
+    live::{Event, Notice, Tab},
 };
 use iced::{
     Alignment::Center,
     Fill,
-    widget::{column, row, scrollable, text},
+    widget::{center, column, container, opaque, row, scrollable, stack, text},
 };
 use runpod_cockpit::runpod::{self, Snapshot};
 
@@ -21,13 +25,14 @@ impl App {
             return self.account_setup();
         };
         let labels = self.language.labels();
+        let idle = !self.accounts.busy && !self.live.busy;
         let mut body = column![
             self.account_header(true),
             panel(
                 self.design.colors(),
                 row![
                     text(&session.account.name).size(21).width(Fill),
-                    badge(labels.read_only, GREEN),
+                    badge("LIVE", GREEN),
                     badge(
                         match session.source {
                             Source::Temporary => labels.temporary,
@@ -37,12 +42,12 @@ impl App {
                         MUTED
                     ),
                     btn(
-                        if self.accounts.busy {
+                        if !idle {
                             labels.working
                         } else {
                             labels.refresh
                         },
-                        (!self.accounts.busy).then_some(Msg::Account(Event::Refresh))
+                        idle.then_some(Msg::Live(Event::Refresh))
                     )
                     .style(primary)
                 ]
@@ -52,40 +57,92 @@ impl App {
         ]
         .spacing(14);
         if let Some(snapshot) = &session.snapshot {
-            body = body.push(self.live_metrics(snapshot));
-            let pods = self.live_list("Pods", &snapshot.pods, |p| {
-                let gpu = p
-                    .gpu
-                    .as_ref()
-                    .map_or_else(|| "CPU".into(), |gpu| format!("{} × {}", gpu.count, gpu.id));
-                let rate = if p.status == "RUNNING" {
-                    format!(" · ${:.2}/h", p.cost)
+            let mut tabs = row![].spacing(8);
+            for (tab, title) in [
+                (Tab::Overview, labels.overview),
+                (Tab::Pods, "Pods"),
+                (Tab::Volumes, labels.volumes),
+                (Tab::Gpus, labels.gpu_finder),
+            ] {
+                let button = btn(title, idle.then_some(Msg::Live(Event::Tab(tab))));
+                tabs = tabs.push(if tab == self.live.tab {
+                    button.style(primary)
                 } else {
-                    String::new()
-                };
-                let status = match p.status.as_str() {
-                    "RUNNING" => labels.running,
-                    "EXITED" => labels.stopped,
-                    other => other,
-                };
-                (
-                    p.name.clone(),
-                    format!(
-                        "{status} · {gpu}{rate}\n{} · {}",
-                        p.id,
-                        p.location.as_deref().unwrap_or("—")
+                    button
+                });
+            }
+            body = body.push(tabs);
+            if let Some(message) = &self.live.notice {
+                let (message, ink) = match message {
+                    Notice::Failure(error) => {
+                        (self.account_error(Error::Api(*error)).to_owned(), GOLD)
+                    }
+                    Notice::Success(id) => (
+                        format!("{} {}", labels.accepted, id.as_deref().unwrap_or_default()),
+                        GREEN,
                     ),
-                )
+                    Notice::ShellError => (labels.shell_error.to_owned(), GOLD),
+                    Notice::Copied => (labels.copied.to_owned(), GREEN),
+                };
+                body = body.push(text(message).color(ink));
+            }
+            body = body.push(match self.live.tab {
+                Tab::Overview => self.overview(snapshot),
+                Tab::Pods => self.live_pods(snapshot),
+                Tab::Volumes => self.live_volumes(snapshot),
+                Tab::Gpus => self.gpu_finder(snapshot),
             });
-            let volumes = self.live_list(labels.network_volumes, &snapshot.volumes, |v| {
-                (
-                    v.name.clone(),
-                    format!("{} GB · {}\n{}", v.size, v.location, v.id),
-                )
-            });
-            body = body.push(row![pods, volumes].height(Fill).spacing(12));
+            if let Some(form) = &self.live.editor {
+                return stack![
+                    body.padding([14, 20]),
+                    opaque(center(self.live_editor(form, snapshot)).style(|_| {
+                        container::Style::default().background(iced::Color::BLACK.scale_alpha(0.75))
+                    }))
+                ]
+                .into();
+            }
         }
         body.padding([14, 20]).into()
+    }
+
+    fn overview(&self, snapshot: &Snapshot) -> Ui<'_> {
+        let labels = self.language.labels();
+        let pods = self.live_list("Pods", &snapshot.pods, |p| {
+            let gpu = p
+                .gpu
+                .as_ref()
+                .map_or_else(|| "CPU".into(), |gpu| format!("{} × {}", gpu.count, gpu.id));
+            let rate = if p.status == "RUNNING" {
+                format!(" · ${:.2}/h", p.cost)
+            } else {
+                String::new()
+            };
+            let status = match p.status.as_str() {
+                "RUNNING" => labels.running,
+                "EXITED" => labels.stopped,
+                other => other,
+            };
+            (
+                p.name.clone(),
+                format!(
+                    "{status} · {gpu}{rate}\n{} · {}",
+                    p.id,
+                    p.location.as_deref().unwrap_or("—")
+                ),
+            )
+        });
+        let volumes = self.live_list(labels.network_volumes, &snapshot.volumes, |v| {
+            (
+                v.name.clone(),
+                format!("{} GB · {}\n{}", v.size, v.location, v.id),
+            )
+        });
+        column![
+            self.live_metrics(snapshot),
+            row![pods, volumes].height(Fill).spacing(12)
+        ]
+        .spacing(12)
+        .into()
     }
 
     fn live_metrics(&self, snapshot: &Snapshot) -> Ui<'_> {

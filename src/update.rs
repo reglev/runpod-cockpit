@@ -6,7 +6,16 @@ use std::time::{Duration, Instant};
 impl App {
     pub(super) fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Account(event) => return self.accounts.update(event).map(Msg::Account),
+            Msg::Live(event) => return self.update_live(event),
+            Msg::Account(event) => {
+                if matches!(event, crate::accounts::Event::Disconnect) {
+                    if self.live.busy {
+                        return Task::none();
+                    }
+                    self.live = crate::live::Dashboard::default();
+                }
+                return self.accounts.update(event).map(Msg::Account);
+            }
             Msg::Theme(d) => {
                 self.design = d;
                 if let Err(e) = d.save() {
@@ -65,7 +74,21 @@ impl App {
             Msg::Retry(v) => self.retry = v,
             Msg::Delay(v) => self.delay = v,
             Msg::Auto(v) => self.auto = v,
-            Msg::Tick(now) => self.tick(now),
+            Msg::Tick(now) => {
+                self.tick(now);
+                if self.live.tab == crate::live::Tab::Gpus
+                    && self.live.finder.auto
+                    && self.live.editor.is_none()
+                    && !self.live.busy
+                    && self
+                        .live
+                        .finder
+                        .updated
+                        .is_some_and(|stamp| now.duration_since(stamp) >= Duration::from_secs(60))
+                {
+                    return self.update_live(crate::live::Event::Refresh);
+                }
+            }
             Msg::Clear => {
                 self.entries.clear();
                 self.render_log();

@@ -66,7 +66,7 @@ pub struct Form {
 pub struct Session {
     pub account: Account,
     pub source: Source,
-    client: Runpod,
+    pub(crate) client: Runpod,
     pub snapshot: Option<Arc<Snapshot>>,
 }
 

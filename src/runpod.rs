@@ -1,9 +1,12 @@
-//! Read-only Runpod REST v2 client. Only deserialize fields we display; in
+//! Runpod REST v2 client. Only deserialize fields the cockpit needs; in
 //! particular, pod environment variables must never enter the UI or logs.
 use crate::vault::Secret;
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::time::Duration;
+
+pub mod catalog;
+pub mod operations;
 
 const BASE: &str = "https://api.runpod.io/v2";
 
@@ -14,6 +17,9 @@ pub enum Error {
     RateLimited,
     Network,
     InvalidResponse,
+    Rejected,
+    Conflict,
+    UnknownOutcome,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -24,6 +30,12 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pod {
+    pub ssh: Option<Ssh>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub locked: bool,
+    pub mounts: Option<Mounts>,
     pub name: String,
     pub id: String,
     pub status: String,
@@ -34,6 +46,46 @@ pub struct Pod {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct Ssh {
+    pub proxy: Option<SshEndpoint>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SshEndpoint {
+    pub host: String,
+    pub username: String,
+    pub port: u16,
+}
+
+impl Pod {
+    pub fn proxy_user(&self) -> Option<&str> {
+        let endpoint = self.ssh.as_ref()?.proxy.as_ref()?;
+        (self.status == "RUNNING"
+            && endpoint.host == "ssh.runpod.io"
+            && endpoint.port == 22
+            && !endpoint.username.is_empty()
+            && !endpoint.username.starts_with('-')
+            && endpoint
+                .username
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        .then_some(&endpoint.username)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Mounts {
+    #[serde(default)]
+    pub network: Vec<NetworkMount>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NetworkMount {
+    #[serde(rename = "volumeId")]
+    pub volume_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct Gpu {
     pub id: String,
     pub count: u32,
@@ -41,11 +93,29 @@ pub struct Gpu {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Volume {
+    #[serde(rename = "type")]
+    pub tier: String,
     pub name: String,
     pub id: String,
     pub size: u64,
     #[serde(rename = "dataCenter")]
     pub location: String,
+}
+
+impl Snapshot {
+    pub fn attached(&self, id: &str) -> bool {
+        self.pods
+            .as_ref()
+            .is_ok_and(|pods| pods.iter().any(|pod| pod.uses_volume(id)))
+    }
+}
+
+impl Pod {
+    pub fn uses_volume(&self, id: &str) -> bool {
+        self.mounts
+            .as_ref()
+            .is_some_and(|mounts| mounts.network.iter().any(|mount| mount.volume_id == id))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,13 +174,7 @@ impl Runpod {
             request = request.query(&[("cursor", value)]);
         }
         let response = request.send().await.map_err(|_| Error::Network)?;
-        match response.status() {
-            StatusCode::OK => (),
-            StatusCode::UNAUTHORIZED => return Err(Error::Authentication),
-            StatusCode::FORBIDDEN => return Err(Error::Forbidden),
-            StatusCode::TOO_MANY_REQUESTS => return Err(Error::RateLimited),
-            _ => return Err(Error::Network),
-        }
+        check_status(response.status())?;
         let bytes = response.bytes().await.map_err(|_| Error::Network)?;
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
     }
@@ -156,6 +220,18 @@ impl Runpod {
             volumes,
             balance: balance.map(|b| b.amount),
         }
+    }
+}
+
+fn check_status(status: StatusCode) -> Result<(), Error> {
+    match status {
+        s if s.is_success() => Ok(()),
+        StatusCode::UNAUTHORIZED => Err(Error::Authentication),
+        StatusCode::FORBIDDEN => Err(Error::Forbidden),
+        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimited),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND => Err(Error::Conflict),
+        s if s.is_client_error() => Err(Error::Rejected),
+        _ => Err(Error::Network),
     }
 }
 

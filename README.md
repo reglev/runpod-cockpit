@@ -21,7 +21,8 @@ Runpod-API v2, unabhängig vom `apiurl`-Eintrag der CLI.
 
 1. Im Startfenster einen lokalen Kontonamen wählen (optional, Standard: E-Mail).
 2. Unter [Runpod Credentials](https://console.runpod.io/user/credentials) einen
-   API-Key mit Leserechten erstellen, einfügen und **Verbindung prüfen** wählen.
+   API-Key erstellen, einfügen und **Verbindung prüfen** wählen. Zum Ansehen
+   genügen Leserechte, Änderungen benötigen die entsprechenden Schreibrechte.
 3. **Nur für diese Sitzung** oder **Speichern und verbinden** wählen.
 
 Die Kontoprüfung liest `GET /v2/account`. Die Live-Ansicht liest Guthaben,
@@ -30,6 +31,30 @@ Pods und Network Volumes über `/v2/billing/balance`, `/v2/pods` und
 je Bereich angezeigt. Die angezeigte Stundenrate summiert die Compute-Preise
 laufender Pods und schließt Speicher und andere Dienste aus. **Trennen**
 beendet die Sitzung und führt zurück zur Kontenauswahl.
+
+### Live-Verwaltung
+
+- **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
+  Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
+  gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.
+  Spaltenüberschriften sortieren die Tabelle. Der Bestand wird beim Öffnen,
+  auf Klick oder optional alle 60 Sekunden neu abgefragt. Ohne Standortangabe
+  liefert Runpod nur eine allgemeine Verfügbarkeit, keine Reservierung.
+- **Pods:** Über eine GPU-Zeile einen Pod mit Image oder Template-ID erstellen.
+  Optional ein Network Volume desselben Standorts unter `/workspace` einbinden.
+  Bestehende Pods lassen sich umbenennen und je nach Status starten, stoppen,
+  neu starten oder löschen. Stoppen und endgültiges Löschen sind getrennt.
+- **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
+  `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
+  registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet
+  die lokalen OpenSSH-Identitäten, nicht den Runpod-API-Key.
+- **Volumes:** Network Volumes anlegen, umbenennen, vergrößern und löschen.
+  Über **GPU-Verfügbarkeit** in einer Volume-Zeile direkt zum Standort springen.
+  Das Cockpit prüft vor der Löschung, ob Pods das Volume verwenden.
+
+Live-Änderungen werden erst nach Bestätigung gesendet. Zum Löschen muss
+zusätzlich die Ressourcen-ID eingegeben werden. Bei einem unklaren Ergebnis
+nach Verbindungsabbruch zuerst die Liste aktualisieren.
 
 Pro Runpod-Konto kann ein Schlüssel im System hinterlegt und nach erneuter
 Prüfung ersetzt werden. Unter Linux wird ein entsperrter Secret Service
@@ -59,6 +84,8 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | --- | --- |
 | Fenstergröße, Startwerte und Nachrichten (`Msg`) | [main.rs](src/main.rs) |
 | Kontoeinrichtung und Live-Übersicht | [view/accounts.rs](src/view/accounts.rs), [view/live.rs](src/view/live.rs) |
+| GPU-Suche, Live-Formulare und SSH | [live.rs](src/live.rs), [live/](src/live/), [view/live/](src/view/live/) |
+| Katalogabfragen und REST-Änderungen | [catalog.rs](src/runpod/catalog.rs), [operations.rs](src/runpod/operations.rs) |
 | Sitzungen und Kontowechsel | [accounts.rs](src/accounts.rs) |
 | UI-unabhängige Dienste für Vault und REST v2 | [vault.rs](src/vault.rs), [runpod.rs](src/runpod.rs) |
 | Kopfzeile, Metriken, Profilauswahl und Konsolen | [view.rs](src/view.rs) |
