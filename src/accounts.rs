@@ -101,6 +101,7 @@ pub struct Accounts {
     pub session: Option<Session>,
     pub removal: Option<Account>,
     pub busy: bool,
+    pub connecting: bool,
     pub error: Option<Error>,
 }
 
@@ -116,6 +117,7 @@ impl Accounts {
             session: None,
             removal: None,
             busy: false,
+            connecting: false,
         }
     }
 
@@ -146,14 +148,19 @@ impl Accounts {
             Some(AutoTarget::Config) => {
                 self.form = Form::default();
                 self.busy = true;
+                self.connecting = true;
                 Task::perform(connect_config(), Event::Connected)
             }
             Some(AutoTarget::Account(account)) => {
                 self.form = Form::default();
                 self.busy = true;
+                self.connecting = true;
                 Task::perform(connect(account), Event::Connected)
             }
-            None => Task::none(),
+            None => {
+                self.connecting = false;
+                Task::none()
+            }
         }
     }
 
@@ -270,9 +277,14 @@ impl Accounts {
                 return Task::perform(connect_config(), Event::Connected);
             }
             Event::Connected(Ok((account, key, source))) => {
+                self.connecting = false;
                 return self.enter(account, key, source);
             }
-            Event::Connected(Err(error)) | Event::Checked(Err(error)) => self.error = Some(error),
+            Event::Connected(Err(error)) => {
+                self.connecting = false;
+                self.error = Some(error);
+            }
+            Event::Checked(Err(error)) => self.error = Some(error),
             Event::Remove(account) => {
                 self.form.revealed = false;
                 self.removal = Some(account);
@@ -295,6 +307,7 @@ impl Accounts {
                 }
             }
             Event::Disconnect | Event::Demo => {
+                self.connecting = false;
                 self.config_available = runpodctl::available();
                 self.session = None;
                 self.form = Form::default();

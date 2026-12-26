@@ -224,4 +224,5 @@ pub(super) static LABELS: Labels = Labels {
     relocation_failed: "Migration fehlgeschlagen: {reason}. Erhaltene neue Volumes: {volumes}.",
     missing_s3: "Vor der Datenkopie in ein anderes Rechenzentrum einen Runpod S3-API-Key speichern.",
     s3_not_supported: "S3-API ist in diesem Rechenzentrum nicht verfügbar.",
+    connecting_account: "Verbinde mit gespeichertem Konto …",
 };

@@ -49,6 +49,29 @@ impl App {
         .into()
     }
 
+    pub(super) fn account_connecting(&self) -> Ui<'_> {
+        let labels = self.language.labels();
+        let colors = self.design.colors();
+        let body = container(
+            panel(
+                colors,
+                column![
+                    text(labels.connecting_account).size(22),
+                    text(labels.working).color(MUTED)
+                ]
+                .spacing(8),
+            )
+            .padding(24)
+            .max_width(460),
+        )
+        .center_x(Fill)
+        .center_y(Fill);
+        column![self.account_header(false), body]
+            .padding([14, 20])
+            .spacing(12)
+            .into()
+    }
+
     pub(super) fn account_setup(&self) -> Ui<'_> {
         let labels = self.language.labels();
         let c = self.design.colors();

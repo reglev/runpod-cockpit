@@ -27,7 +27,13 @@ type Ui<'a> = Element<'a, Msg>;
 impl App {
     pub fn view(&self) -> Ui<'_> {
         match self.accounts.screen {
-            Screen::Setup => return self.account_setup(),
+            Screen::Setup => {
+                return if self.accounts.connecting {
+                    self.account_connecting()
+                } else {
+                    self.account_setup()
+                };
+            }
             Screen::Dashboard => return self.live_dashboard(),
             Screen::Demo => (),
         }
