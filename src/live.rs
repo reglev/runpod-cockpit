@@ -151,10 +151,11 @@ impl App {
                     return Task::none();
                 }
                 let client = session.client.clone();
+                let migrate = live.editor.as_ref().is_some_and(|form| form.auto_migrate);
                 live.editor = None;
                 if let Change::Pod { id, action } = &change {
                     if *action == Action::Start {
-                        return self.update_start(starts::Message::Begin(id.clone()));
+                        return self.update_start(starts::Message::Begin(id.clone(), migrate));
                     }
                     live.starts.jobs.remove(id);
                 }

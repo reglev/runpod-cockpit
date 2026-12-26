@@ -129,6 +129,10 @@ impl App {
         let job = self.live.starts.jobs.get(id)?;
         let labels = self.language.labels();
         let (detail, ink) = match &job.state {
+            State::Migrated(target) => (format!("{}: {target}", labels.migrated), GREEN),
+            State::PriceLimit(price) => {
+                (format!("{}: ${price:.2}/h", labels.migration_price), GOLD)
+            }
             State::Sending => (labels.working.to_owned(), MUTED),
             State::Checking(_) => (labels.watching.to_owned(), self.design.colors().secondary),
             State::Waiting(at, reason) => {
@@ -139,7 +143,12 @@ impl App {
                 (
                     format!(
                         "{} · {} {seconds} s\n{reason}",
-                        labels.no_capacity, labels.next_attempt
+                        if job.migration.is_some() {
+                            labels.migration_wait
+                        } else {
+                            labels.no_capacity
+                        },
+                        labels.next_attempt
                     ),
                     GOLD,
                 )

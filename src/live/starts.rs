@@ -2,21 +2,30 @@
 //! refusal can schedule another paid start, never a stale EXITED snapshot.
 use crate::{App, Msg};
 use iced::Task;
-use runpod_cockpit::runpod::{Error, Pod, operations::Action, start::Failure};
+use runpod_cockpit::runpod::{
+    Error, Pod,
+    migration::{Outcome, Plan},
+    operations::Action,
+    start::Failure,
+};
 use std::{
     collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+pub const DEFAULT_SECONDS: u64 = 30;
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Retry(bool),
     Delay(u64),
-    Begin(String),
+    Begin(String, bool),
     Due(String),
     Cancel(String),
     Result(String, Result<Arc<Pod>, Failure>),
+    Migrated(String, Arc<Pod>),
+    PriceLimit(String, f64),
     Logs(String),
     Logged(String, Result<Vec<String>, Error>),
 }
@@ -36,7 +45,7 @@ impl Default for Jobs {
     fn default() -> Self {
         Self {
             retry: true,
-            seconds: 60,
+            seconds: DEFAULT_SECONDS,
             jobs: BTreeMap::new(),
             logs: None,
         }
@@ -59,6 +68,7 @@ impl Jobs {
 }
 
 pub struct Job {
+    pub migration: Option<Plan>,
     pub attempt: u32,
     pub state: State,
     delay: Option<Duration>,
@@ -68,6 +78,8 @@ pub struct Job {
 }
 
 pub enum State {
+    Migrated(String),
+    PriceLimit(f64),
     Sending,
     Checking(Instant),
     Waiting(Instant, String),
@@ -81,6 +93,7 @@ impl Job {
     fn new(pod: &Pod, delay: Option<Duration>, now: Instant) -> Self {
         Self {
             attempt: 1,
+            migration: None,
             state: State::Sending,
             delay: delay.filter(|_| pod.gpu.is_some()),
             started: now,
@@ -139,7 +152,13 @@ impl App {
         };
         let live = &mut self.live;
         let jobs = &mut live.starts;
-        let response = matches!(message, Message::Result(..) | Message::Logged(..));
+        let response = matches!(
+            message,
+            Message::Result(..)
+                | Message::Logged(..)
+                | Message::Migrated(..)
+                | Message::PriceLimit(..)
+        );
         if self.accounts.busy || live.busy != response {
             return Task::none();
         }
@@ -158,7 +177,7 @@ impl App {
                 jobs.jobs.remove(&id);
                 return Task::none();
             }
-            Message::Begin(id) => {
+            Message::Begin(id, migrate) => {
                 let Some(pod) = snapshot
                     .pods
                     .as_ref()
@@ -172,7 +191,15 @@ impl App {
                 }
                 let delay = jobs.retry.then(|| Duration::from_secs(jobs.seconds));
                 jobs.logs = None;
-                jobs.jobs.insert(id.clone(), Job::new(pod, delay, now));
+                let mut job = Job::new(pod, delay, now);
+                if migrate {
+                    let Some(plan) = Plan::available(pod, snapshot) else {
+                        live.notice = Some(super::Notice::Failure(Error::Conflict));
+                        return Task::none();
+                    };
+                    job.migration = Some(plan);
+                }
+                jobs.jobs.insert(id.clone(), job);
                 (id, false, false)
             }
             Message::Due(id) => {
@@ -200,6 +227,29 @@ impl App {
                 }
                 job.state = State::Sending;
                 (id, retry, !retry)
+            }
+            Message::PriceLimit(id, price) => {
+                if let Some(job) = jobs.jobs.get_mut(&id) {
+                    job.state = State::PriceLimit(price);
+                }
+                return Task::none();
+            }
+            Message::Migrated(id, pod) => {
+                let Some(source) = jobs.jobs.get_mut(&id) else {
+                    return Task::none();
+                };
+                source.state = State::Migrated(pod.id.clone());
+                // Only observe the newly allocated pod; never create another one
+                // in response to a provisioning failure.
+                let mut monitor = Job::new(&pod, None, now);
+                monitor.receive(Ok(&pod), now);
+                jobs.jobs.insert(pod.id.clone(), monitor);
+                if let Ok(pods) = &mut Arc::make_mut(snapshot).pods {
+                    pods.retain(|existing| existing.id != pod.id);
+                    pods.insert(0, (*pod).clone());
+                }
+                live.notice = Some(super::Notice::Success(Some(pod.id.clone())));
+                return Task::none();
             }
             Message::Result(id, result) => {
                 let Some(job) = jobs.jobs.get_mut(&id) else {
@@ -245,6 +295,7 @@ impl App {
         live.busy = true;
         let client = session.client.clone();
         let data = snapshot.clone();
+        let plan = jobs.jobs.get(&id).and_then(|job| job.migration.clone());
         Task::perform(
             async move {
                 let result = if observe {
@@ -252,6 +303,15 @@ impl App {
                 } else {
                     client.start_pod(&id, &data, retry).await
                 };
+                if let (Some(plan), Err(Failure::Refused { capacity: true, .. })) = (plan, &result)
+                {
+                    match client.migrate(&plan).await {
+                        Ok(Outcome::Created(pod)) => return Message::Migrated(id, Arc::from(pod)),
+                        Ok(Outcome::AboveLimit(price)) => return Message::PriceLimit(id, price),
+                        Ok(Outcome::NoStock) => (),
+                        Err(error) => return Message::Result(id, Err(error)),
+                    }
+                }
                 Message::Result(id, result.map(Arc::new))
             },
             msg,

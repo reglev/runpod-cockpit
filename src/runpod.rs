@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub mod catalog;
 pub mod images;
+pub mod migration;
 pub mod operations;
 pub mod start;
 
@@ -32,6 +33,7 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pod {
+    pub cloud: Option<String>,
     #[serde(rename = "startedAt")]
     pub started_at: Option<String>,
     pub ssh: Option<Ssh>,
@@ -82,17 +84,23 @@ impl Pod {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Mounts {
+    pub persistent: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub global: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub external: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     pub network: Vec<NetworkMount>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, serde::Serialize)]
 pub struct NetworkMount {
     #[serde(rename = "volumeId")]
     pub volume_id: String,
+    pub path: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Gpu {
     pub id: String,
     pub count: u32,

@@ -66,13 +66,26 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Bestehende Pods lassen sich umbenennen und je nach Status starten, stoppen,
   neu starten oder löschen. Stoppen und endgültiges Löschen sind getrennt.
 - **Gestoppten GPU-Pod starten:** Im Startdialog lässt sich die Wiederholung
-  bei expliziter Kapazitätsablehnung aktivieren (Standard: 60 Sekunden).
+  bei expliziter Kapazitätsablehnung aktivieren (Standard: 30 Sekunden,
+  einstellbar zwischen 5 und 3600 Sekunden).
   Der Grund und die verbleibende Wartezeit stehen direkt am Pod. **Wiederholung
   abbrechen** beendet die Schleife. Auch beim Trennen oder Beenden des Cockpits
-  endet sie. Es wird kein Ersatz-Pod erstellt und kein Volume migriert.
+  endet sie. Ohne aktivierte Migration wird nur derselbe Pod erneut gestartet.
   Bei einer angenommenen Anfrage prüft das Cockpit den Status bis zu fünf
   Minuten. `EXITED` allein, Kontolimits oder unklare Antworten lösen keinen
   erneuten Start aus. **Letzte Systemereignisse** fragt das Host-Protokoll ab.
+- **Automatische Migration** ist pro Start optional. Nur bei einer expliziten
+  GPU-Kapazitätsablehnung sucht das Cockpit eine neue Maschine mit identischem
+  GPU-Modell, GPU-Anzahl, Cloud und Datacenter-ID. Bei fehlendem Bestand greift
+  das gewählte Retry-Intervall. Liegt der Listenpreis über dem bisherigen
+  Compute-Preis, wird die Migration abgebrochen. Der Vergleich ist keine
+  verbindliche Preisgarantie des Anbieters.
+  Ein Ersatz-Pod erhält eine neue ID, die Containerkonfiguration und dieselben
+  Network Volumes an denselben Pfaden. Der alte Pod bleibt gestoppt, mögliche
+  Speicherkosten laufen weiter. Es werden keine Daten der lokalen Containerdisk
+  kopiert. Die Funktion steht für gestoppte GPU-Pods mit exklusiv nutzbaren
+  Network Volumes ohne lokale Volume-Disk zur Verfügung. Sie wechselt weder das
+  Rechenzentrum noch den GPU-Typ und löscht weder Pods noch Volumes.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet

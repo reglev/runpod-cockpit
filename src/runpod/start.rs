@@ -93,7 +93,7 @@ fn safe_text(value: &str, key: &str) -> String {
         .collect()
 }
 
-fn refusal(status: reqwest::StatusCode, bytes: &[u8], key: &str) -> Failure {
+pub(super) fn refusal(status: reqwest::StatusCode, bytes: &[u8], key: &str) -> Failure {
     // Read only documented error strings. An unexpected field or null value
     // must not hide the useful detail in the rest of the response.
     let body = serde_json::from_slice::<serde_json::Value>(bytes).unwrap_or_default();

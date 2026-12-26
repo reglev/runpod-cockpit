@@ -26,6 +26,7 @@ pub enum Edit {
     Tier(String),
     Mount(Option<String>),
     Ssh(bool),
+    AutoMigrate(bool),
     Confirmation(String),
 }
 
@@ -41,6 +42,7 @@ pub struct Form {
     pub tier: String,
     pub mount: Option<String>,
     pub ssh: bool,
+    pub auto_migrate: bool,
     pub offer: Option<Offer>,
     pub review: Option<Change>,
     pub review_requested: bool,
@@ -66,6 +68,7 @@ impl Form {
             tier: String::new(),
             mount: None,
             ssh: false,
+            auto_migrate: false,
             offer: None,
             review: None,
             review_requested: false,
@@ -108,6 +111,12 @@ impl Form {
     }
 
     pub fn edit(&mut self, event: Edit, centers: &[Center]) {
+        if let Edit::AutoMigrate(value) = event {
+            if matches!(self.draft, Draft::Pod(_, Action::Start)) {
+                self.auto_migrate = value;
+            }
+            return;
+        }
         if self.review.is_some() {
             if let Edit::Confirmation(text) = event {
                 self.confirmation = text;
@@ -150,7 +159,7 @@ impl Form {
             Edit::Tier(value) => self.tier = value,
             Edit::Mount(id) => self.mount = id,
             Edit::Ssh(enabled) => self.ssh = enabled,
-            Edit::Confirmation(_) => (),
+            Edit::Confirmation(_) | Edit::AutoMigrate(_) => (),
         }
     }
 

@@ -154,7 +154,7 @@ impl App {
             log: Content::new(),
             entries: Default::default(),
             retry: true,
-            delay: "60".into(),
+            delay: live::starts::DEFAULT_SECONDS.to_string(),
             auto: true,
             last_check: now,
             starting: None,

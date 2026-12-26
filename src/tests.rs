@@ -95,6 +95,76 @@ fn click(app: &mut App, label: &'static str) {
 }
 
 #[test]
+fn auto_migration_is_opt_in_and_tracks_the_new_pod_without_retrying_the_source() {
+    use live::{
+        Event as Live, Tab,
+        starts::{Message, State, msg},
+    };
+    use std::sync::Arc;
+    let mut app = verified_app();
+    let labels = app.language.labels();
+    let pod: runpod_cockpit::runpod::Pod = serde_json::from_value(serde_json::json!({
+        "id":"source","name":"test","cost":0.8,"gpu":{"id":"gpu","count":1},
+        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"EXITED","actions":["start","terminate"],
+        "mounts":{"network":[{"volumeId":"vol1","path":"/workspace"}]}
+    }))
+    .unwrap();
+    let volumes = serde_json::from_str(
+        r#"[{"id":"vol1","name":"models","type":"STANDARD","size":10,"dataCenter":"EU-CZ-1"}]"#,
+    )
+    .unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![pod.clone()]),
+                volumes: Ok(volumes),
+                balance: Ok(1.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Pods)),
+        ],
+    );
+    click(&mut app, labels.start);
+    assert_eq!(app.live.starts.seconds, 30);
+    assert!(!app.live.editor.as_ref().unwrap().auto_migrate);
+    click(&mut app, labels.auto_migrate);
+    click(&mut app, labels.confirm);
+    assert!(app.live.starts.jobs["source"].migration.is_some());
+    let mut replacement = pod;
+    replacement.id = "target".into();
+    replacement.status = "PROVISIONING".into();
+    send(
+        &mut app,
+        [msg(Message::Migrated(
+            "source".into(),
+            Arc::new(replacement),
+        ))],
+    );
+    assert!(matches!(
+        app.live.starts.jobs["source"].state,
+        State::Migrated(_)
+    ));
+    assert!(!app.live.starts.jobs["source"].active());
+    assert!(matches!(
+        app.live.starts.jobs["target"].state,
+        State::Checking(_)
+    ));
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .unwrap();
+    let pods = snapshot.pods.as_ref().unwrap();
+    assert_eq!(pods.len(), 2);
+    assert_eq!(pods[1].status, "EXITED");
+    assert!(pods.iter().all(|p| p.uses_volume("vol1")));
+}
+
+#[test]
 fn live_retry_is_visible_cancellable_and_does_not_recreate_a_pod() {
     use live::{
         Event as Live, Tab,

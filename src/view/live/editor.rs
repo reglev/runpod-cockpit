@@ -320,6 +320,39 @@ impl App {
                                 .push(text(labels.seconds));
                         }
                         body = body.push(options);
+                        if let Some(plan) =
+                            runpod_cockpit::runpod::migration::Plan::available(p, snapshot)
+                        {
+                            body = body.push(
+                                checkbox(form.auto_migrate)
+                                    .label(labels.auto_migrate)
+                                    .on_toggle(|v| edit(Edit::AutoMigrate(v))),
+                            );
+                            if form.auto_migrate {
+                                let volumes = plan
+                                    .mounts
+                                    .iter()
+                                    .map(|m| format!("{} → {}", m.volume_id, m.path))
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
+                                body = body
+                                    .push(
+                                        text(format!(
+                                            "{} × {} · {} · {} · ≤ ${:.2}/h\n{volumes}",
+                                            plan.gpu.count,
+                                            plan.gpu.id,
+                                            plan.location,
+                                            plan.cloud,
+                                            plan.max_hourly
+                                        ))
+                                        .color(self.design.colors().accent)
+                                        .size(14),
+                                    )
+                                    .push(text(labels.migration_hint).size(14));
+                            }
+                        } else {
+                            body = body.push(text(labels.no_migration).color(MUTED).size(14));
+                        }
                     }
                 }
                 match action {
