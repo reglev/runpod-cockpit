@@ -11,7 +11,7 @@ use crate::{
 use iced::{
     Alignment::Center,
     Fill,
-    widget::{checkbox, column, pick_list, row, scrollable, text, text_input},
+    widget::{checkbox, column, container, pick_list, row, rule, scrollable, text, text_input},
 };
 use runpod_cockpit::runpod::{Snapshot, operations::Action};
 
@@ -62,21 +62,81 @@ impl App {
             ]
             .align_y(Center),
             text(account).size(15).color(colors.accent),
-            contents
+            container(scrollable(contents)).max_height(370),
+            rule::horizontal(1),
+            self.editor_actions(form, snapshot)
         ]
         .spacing(13);
-        panel(colors, scrollable(card))
-            .padding(22)
-            .width(620)
-            .max_height(590)
-            .into()
+        panel(colors, card).padding(22).width(620).into()
+    }
+
+    fn editor_actions(&self, form: &Form, snapshot: &Snapshot) -> Ui<'_> {
+        let labels = self.language.labels();
+        let deploy = matches!(form.draft, Draft::Deploy(_));
+        let Some(change) = &form.review else {
+            let valid = form
+                .change()
+                .is_some_and(|change| change.valid_for(snapshot));
+            let hint = if valid {
+                ""
+            } else if deploy && !form.review_requested {
+                labels.pod_requirements
+            } else if form.name.trim().is_empty() {
+                labels.need_name
+            } else if deploy
+                && (form.image.trim().is_empty()
+                    || form.image.trim().chars().any(char::is_whitespace))
+            {
+                if form.template {
+                    labels.need_template
+                } else {
+                    labels.need_image
+                }
+            } else if deploy && !form.size.parse::<u32>().is_ok_and(|size| size > 0) {
+                labels.need_disk
+            } else if deploy {
+                labels.conflict
+            } else {
+                labels.invalid
+            };
+            let title = if deploy {
+                labels.review_pod
+            } else {
+                labels.review
+            };
+            return row![
+                text("1 / 2").color(MUTED),
+                text(hint).size(14).color(GOLD).width(Fill),
+                btn(title, Some(Msg::Live(Event::Review)))
+                    .style(primary)
+                    .padding([11, 20])
+            ]
+            .align_y(Center)
+            .spacing(12)
+            .into();
+        };
+        let deletion = change.deletion_id().is_some();
+        let title = if deletion {
+            labels.delete_final
+        } else if deploy {
+            labels.create_now
+        } else {
+            labels.confirm
+        };
+        let submit = btn(title, form.confirmed().map(|_| Msg::Live(Event::Confirm)))
+            .style(if deletion { danger } else { primary })
+            .padding([11, 20]);
+        let mut actions = row![].align_y(Center).spacing(12);
+        if form.editable() {
+            actions = actions
+                .push(text("2 / 2").color(MUTED))
+                .push(btn(labels.back, Some(Msg::Live(Event::Back))));
+        }
+        actions.push(gap()).push(submit).into()
     }
 
     fn edit_live<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
-        let valid = form
-            .change()
-            .is_some_and(|change| change.valid_for(snapshot));
         let mut body = column![
             text_input(labels.name, &form.name)
                 .padding(9)
@@ -202,11 +262,7 @@ impl App {
                 );
             }
         }
-        body.push(row![
-            gap(),
-            btn(labels.review, valid.then_some(Msg::Live(Event::Review))).style(primary)
-        ])
-        .into()
+        body.into()
     }
 
     fn review_live<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
@@ -285,18 +341,6 @@ impl App {
                     .on_input(|s| edit(Edit::Confirmation(s))),
             );
         }
-        let submit = btn(
-            if deletion {
-                labels.delete_final
-            } else {
-                labels.confirm
-            },
-            form.confirmed().map(|_| Msg::Live(Event::Confirm)),
-        );
-        body.push(row![
-            gap(),
-            submit.style(if deletion { danger } else { primary })
-        ])
-        .into()
+        body.into()
     }
 }

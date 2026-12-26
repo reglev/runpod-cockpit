@@ -40,6 +40,7 @@ pub struct Form {
     pub ssh: bool,
     pub offer: Option<Offer>,
     pub review: Option<Change>,
+    pub review_requested: bool,
     pub confirmation: String,
 }
 
@@ -62,6 +63,7 @@ impl Form {
             ssh: false,
             offer: None,
             review: None,
+            review_requested: false,
             confirmation: String::new(),
         };
         match &form.draft {
@@ -167,7 +169,19 @@ impl Form {
     }
 
     pub fn review(&mut self, snapshot: &Snapshot) {
+        self.review_requested = true;
         self.review = self.change().filter(|change| change.valid_for(snapshot));
+    }
+
+    pub fn editable(&self) -> bool {
+        !matches!(self.draft, Draft::Pod(..) | Draft::DeleteVolume(_))
+    }
+
+    pub fn back(&mut self) {
+        if self.editable() {
+            self.review = None;
+            self.review_requested = false;
+        }
     }
 
     pub fn confirmed(&self) -> Option<Change> {

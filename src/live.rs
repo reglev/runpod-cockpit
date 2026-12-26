@@ -33,6 +33,7 @@ pub enum Event {
     Edit(Edit),
     Cancel,
     Review,
+    Back,
     Confirm,
     Finished(Result<Option<String>, Error>),
     Shell(String),
@@ -122,6 +123,11 @@ impl App {
             Event::Review => {
                 if let Some(form) = &mut live.editor {
                     form.review(&snapshot);
+                }
+            }
+            Event::Back => {
+                if let Some(form) = &mut live.editor {
+                    form.back();
                 }
             }
             Event::Confirm => {

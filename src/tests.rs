@@ -86,6 +86,81 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
 }
 
 #[test]
+fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() {
+    use live::{Edit, Event as Live, Tab};
+    use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
+    use std::sync::Arc;
+
+    fn click(app: &mut App, label: &'static str) {
+        let mut ui =
+            iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+        ui.click(label).unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(!messages.is_empty(), "No action for {label}");
+        send(app, messages);
+    }
+
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let offer = Offer {
+        id: "test-gpu".into(),
+        name: "Test GPU".into(),
+        memory: 24,
+        count: 1,
+        cloud: Cloud::Secure,
+        hourly: 0.5,
+        location: Location {
+            id: "DC-1".into(),
+            name: "Test DC".into(),
+            availability: Stock::High,
+        },
+    };
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![]),
+                volumes: Ok(vec![]),
+                balance: Ok(10.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Gpus)),
+            Msg::Live(Live::Offers(Ok(Arc::new(vec![offer])))),
+        ],
+    );
+    click(&mut app, labels.deploy);
+    click(&mut app, labels.review_pod);
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.need_name)
+            .is_ok()
+    );
+    send(
+        &mut app,
+        [Msg::Live(Live::Edit(Edit::Name("sample".into())))],
+    );
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.need_image)
+            .is_ok()
+    );
+    send(
+        &mut app,
+        [Msg::Live(Live::Edit(Edit::Image(
+            "test/image:latest".into(),
+        )))],
+    );
+    click(&mut app, labels.review_pod);
+    click(&mut app, labels.back);
+    assert_eq!(app.live.editor.as_ref().unwrap().name, "sample");
+    click(&mut app, labels.review_pod);
+    assert!(!app.live.busy);
+    click(&mut app, labels.create_now);
+    assert!(app.live.busy);
+}
+
+#[test]
 fn language_changes_preserve_navigation_and_translate_existing_events() {
     let mut app = App::new();
     send(&mut app, [Msg::Group(GROUPS[1]), Msg::Refresh]);
