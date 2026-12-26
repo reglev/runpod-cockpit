@@ -62,8 +62,17 @@ impl App {
                 .spacing(14),
             );
             items = if pods {
+                let accent = self.design.colors().accent;
+                let highlight = iced::widget::container(iced::widget::space())
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| {
+                        iced::widget::container::Style::default()
+                            .background(accent.scale_alpha(0.06))
+                            .border(iced::border::rounded(12).width(2).color(accent))
+                    });
                 items.push(
-                    iced::widget::mouse_area(card)
+                    iced::widget::mouse_area(iced::widget::hover(card, highlight))
                         .interaction(iced::mouse::Interaction::Pointer)
                         .on_double_click(Msg::ShowProfile(i)),
                 )

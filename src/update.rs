@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 impl App {
     pub(super) fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Shortcut(shortcut) => {
+                if let Some(action) = shortcut.action(self) {
+                    return self.update(action);
+                }
+            }
             Msg::Live(event) => return self.update_live(event),
             Msg::Account(event) => {
                 if matches!(event, crate::accounts::Event::Disconnect) {

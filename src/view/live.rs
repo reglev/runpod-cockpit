@@ -5,13 +5,14 @@ mod images;
 mod resources;
 use super::{
     Ui,
-    components::{badge, btn, gap, panel, primary},
+    components::{badge, clickable_panel, gap, panel, primary, shortcut_button},
 };
 use crate::{
-    App, Msg,
+    App,
     accounts::{Error, Source},
     design::{GOLD, GREEN, MUTED},
-    live::{Event, Notice, Tab},
+    live::{Notice, Tab},
+    shortcuts::Shortcut,
 };
 use iced::{
     Alignment::Center,
@@ -42,13 +43,14 @@ impl App {
                         },
                         MUTED
                     ),
-                    btn(
+                    shortcut_button(
                         if !idle {
                             labels.working
                         } else {
                             labels.refresh
                         },
-                        idle.then_some(Msg::Live(Event::Refresh))
+                        Shortcut::Refresh.label(self.language),
+                        Shortcut::Refresh.action(self)
                     )
                     .style(primary)
                 ]
@@ -65,7 +67,9 @@ impl App {
                 (Tab::Volumes, labels.volumes),
                 (Tab::Gpus, labels.gpu_finder),
             ] {
-                let button = btn(title, idle.then_some(Msg::Live(Event::Tab(tab))));
+                let shortcut = Shortcut::Navigate(tab);
+                let button =
+                    shortcut_button(title, shortcut.label(self.language), shortcut.action(self));
                 tabs = tabs.push(if tab == self.live.tab {
                     button.style(primary)
                 } else {
@@ -108,7 +112,7 @@ impl App {
 
     fn overview(&self, snapshot: &Snapshot) -> Ui<'_> {
         let labels = self.language.labels();
-        let pods = self.live_list("Pods", &snapshot.pods, |p| {
+        let pods = self.live_list(Tab::Pods, "Pods", &snapshot.pods, |p| {
             let gpu = p
                 .gpu
                 .as_ref()
@@ -132,12 +136,17 @@ impl App {
                 ),
             )
         });
-        let volumes = self.live_list(labels.network_volumes, &snapshot.volumes, |v| {
-            (
-                v.name.clone(),
-                format!("{} GB · {}\n{}", v.size, v.location, v.id),
-            )
-        });
+        let volumes = self.live_list(
+            Tab::Volumes,
+            labels.network_volumes,
+            &snapshot.volumes,
+            |v| {
+                (
+                    v.name.clone(),
+                    format!("{} GB · {}\n{}", v.size, v.location, v.id),
+                )
+            },
+        );
         column![
             self.live_metrics(snapshot),
             row![pods, volumes].height(Fill).spacing(12)
@@ -152,8 +161,7 @@ impl App {
         let rate = snapshot.pods.as_ref().map(|pods| {
             pods.iter()
                 .filter(|p| p.status == "RUNNING")
-                .map(|p| p.cost)
-                .sum::<f64>()
+                .fold(0.0, |total, pod| total + pod.cost)
         });
         let mut cards = row![].spacing(10);
         for (label, value) in [
@@ -173,6 +181,7 @@ impl App {
 
     fn live_list<T>(
         &self,
+        tab: Tab,
         title: &'static str,
         items: &Result<Vec<T>, runpod::Error>,
         describe: impl Fn(&T) -> (String, String),
@@ -197,13 +206,25 @@ impl App {
         let count = items
             .as_ref()
             .map_or(String::new(), |items| items.len().to_string());
-        panel(
-            self.design.colors(),
+        let shortcut = Shortcut::Navigate(tab);
+        let colors = self.design.colors();
+        clickable_panel(
+            colors,
             column![
-                row![text(title).size(20), gap(), text(count).color(MUTED)],
-                scrollable(rows).height(Fill)
+                row![
+                    text(title).size(20),
+                    text(count).size(16).color(MUTED),
+                    gap(),
+                    text(shortcut.label(self.language)).size(12).color(MUTED),
+                    text("→").size(22).color(colors.accent)
+                ]
+                .align_y(Center)
+                .spacing(10),
+                scrollable(rows.width(Fill)).height(Fill).width(Fill)
             ]
-            .spacing(18),
+            .spacing(18)
+            .height(Fill),
+            shortcut.action(self),
         )
         .width(Fill)
         .height(Fill)

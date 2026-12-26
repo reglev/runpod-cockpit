@@ -7,6 +7,7 @@ mod i18n;
 mod live;
 mod log;
 mod settings;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -79,6 +80,7 @@ enum Dialog {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    Shortcut(shortcuts::Shortcut),
     Live(live::Event),
     Account(accounts::Event),
     Theme(Design),
@@ -165,6 +167,13 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            self.timer(),
+            iced::keyboard::listen().filter_map(shortcuts::Shortcut::pressed),
+        ])
+    }
+
+    fn timer(&self) -> Subscription<Msg> {
         let period = if self.design != Design::Paper {
             40
         } else if self.accounts.screen == accounts::Screen::Dashboard

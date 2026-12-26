@@ -94,6 +94,63 @@ fn click(app: &mut App, label: &'static str) {
     send(app, messages);
 }
 
+#[test]
+fn empty_lane_space_navigates_to_the_matching_live_section() {
+    let mut app = verified_app();
+    app.design = Design::Paper;
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(std::sync::Arc::new(Snapshot {
+                pods: Ok(vec![]),
+                volumes: Ok(vec![]),
+                balance: Ok(0.),
+            }))),
+        ],
+    );
+    for (x, tab) in [(130., live::Tab::Pods), (690., live::Tab::Volumes)] {
+        app.live.tab = live::Tab::Overview;
+        let mut ui =
+            iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+        ui.point_at(iced::Point::new(x, 550.));
+        ui.simulate(iced_test::simulator::click());
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert_eq!(messages.len(), 1);
+        send(&mut app, messages);
+        assert_eq!(app.live.tab, tab);
+    }
+}
+
+#[test]
+fn navigation_shortcuts_respect_modifiers_and_open_forms() {
+    use iced::keyboard::{self, Key, Modifiers};
+    use shortcuts::Shortcut;
+    let keypress = |letter: &str, modifier| {
+        let iced::Event::Keyboard(mut event) =
+            iced_test::simulator::press_key(Key::Character(letter.into()), None)
+        else {
+            unreachable!()
+        };
+        if let keyboard::Event::KeyPressed { modifiers, .. } = &mut event {
+            *modifiers = modifier;
+        }
+        Shortcut::pressed(event)
+    };
+    assert!(keypress("v", Modifiers::COMMAND).is_none());
+    assert!(keypress("p", Modifiers::NONE).is_none());
+    assert!(keypress("p", Modifiers::COMMAND | Modifiers::SHIFT).is_none());
+    let mut app = pod_form();
+    let shortcut = keypress("p", Modifiers::COMMAND).unwrap();
+    send(&mut app, [shortcut.clone()]);
+    assert!(app.live.editor.is_some());
+    assert_eq!(app.live.tab, live::Tab::Gpus);
+    send(&mut app, [Msg::Live(live::Event::Cancel), shortcut]);
+    assert_eq!(app.live.tab, live::Tab::Pods);
+    send(&mut app, [keypress("N", Modifiers::COMMAND).unwrap()]);
+    assert_eq!(app.live.tab, live::Tab::Volumes);
+}
+
 fn pod_form() -> App {
     use live::{Event as Live, Tab};
     use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};

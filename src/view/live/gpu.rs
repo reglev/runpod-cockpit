@@ -1,7 +1,7 @@
 //! Compare one row per GPU and datacenter. Cloud and count are server filters.
 use crate::view::{
     Ui,
-    components::{badge, btn, gap, panel, primary},
+    components::{badge, btn, clickable_panel, gap, panel, primary},
 };
 use crate::{
     App, Msg,
@@ -83,14 +83,23 @@ impl App {
             } else {
                 " ↑"
             };
-            button(text(format!("{title}{arrow}")).size(14).color(if selected {
-                colors.accent
-            } else {
-                MUTED
-            }))
-            .padding([4, 0])
-            .style(button::text)
-            .on_press(filter(Filter::Sort(sort)))
+            button(text(format!("{title}{arrow}")).size(14))
+                .padding([4, 0])
+                .style(move |_, status| {
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        text_color: if selected || hovered {
+                            colors.accent
+                        } else {
+                            MUTED
+                        },
+                        background: hovered.then_some(colors.field.into()),
+                        border: iced::border::rounded(5),
+                        ..Default::default()
+                    }
+                })
+                .on_press(filter(Filter::Sort(sort)))
         };
         let columns = row![
             header("GPU", Sort::Model).width(FillPortion(3)),
@@ -132,24 +141,22 @@ impl App {
             } else if dc.name != dc.id {
                 site = site.push(text(&dc.name).size(12).color(MUTED));
             }
+            let deploy = (dc.availability != Stock::None)
+                .then_some(Msg::Live(Event::Open(Draft::Deploy(index))));
             let line = row![
                 text(&offer.name).width(FillPortion(3)),
                 text(format!("{} GB", offer.memory)).width(85).color(MUTED),
                 site,
                 iced::widget::container(badge(level, ink)).width(115),
                 text(format!("${:.2}", offer.hourly)).width(125),
-                btn(
-                    labels.deploy,
-                    (dc.availability != Stock::None)
-                        .then_some(Msg::Live(Event::Open(Draft::Deploy(index))))
-                )
-                .style(primary)
-                .width(130)
-                .padding([6, 10])
+                btn(labels.deploy, deploy.clone())
+                    .style(primary)
+                    .width(130)
+                    .padding([6, 10])
             ]
             .align_y(Center)
             .spacing(6);
-            rows = rows.push(panel(colors, line).padding([8, 12]));
+            rows = rows.push(clickable_panel(colors, line, deploy).padding([8, 12]));
         }
         column![
             panel(colors, filters),

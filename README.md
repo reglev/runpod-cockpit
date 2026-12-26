@@ -34,6 +34,21 @@ beendet die Sitzung und führt zurück zur Kontenauswahl.
 
 ### Live-Verwaltung
 
+Die Bereiche **Pods** und **Network Volumes** in der Übersicht sind auf der
+gesamten Fläche anklickbar. In der GPU-Tabelle öffnet ein Klick auf eine
+verfügbare Zeile das Formular zur Pod-Erstellung.
+
+| Tastenkürzel (unter macOS Cmd statt Strg) | Aktion |
+| --- | --- |
+| Strg+O | Übersicht |
+| Strg+P | Pods |
+| Strg+N | Network Volumes |
+| Strg+G | GPU-Verfügbarkeit |
+| Strg+R | Aktuelle Ansicht aktualisieren |
+
+Im Demomodus stehen Strg+P, Strg+N und Strg+R zur Verfügung. Offene
+Dialoge haben Vorrang vor Tastenkürzeln.
+
 - **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
   Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
   gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.

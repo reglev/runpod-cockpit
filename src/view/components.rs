@@ -5,8 +5,9 @@ use crate::{
     design::{Colors, INK, MUTED, RED},
 };
 use iced::{
-    Color, Fill, border,
-    widget::{button, container, space, text},
+    Alignment::Center,
+    Color, Fill, Shadow, Vector, border,
+    widget::{button, container, row, space, text},
 };
 
 pub(super) fn panel<'a>(c: Colors, body: impl Into<Ui<'a>>) -> container::Container<'a, Msg> {
@@ -31,6 +32,63 @@ pub(super) fn btn(label: &str, msg: Option<Msg>) -> button::Button<'_, Msg> {
         .padding([8, 13])
         .on_press_maybe(msg)
         .style(secondary)
+}
+
+pub(super) fn shortcut_button<'a>(
+    label: &'a str,
+    hint: String,
+    msg: Option<Msg>,
+) -> button::Button<'a, Msg> {
+    button(
+        row![text(label).size(15), text(hint).size(11)]
+            .align_y(Center)
+            .spacing(9),
+    )
+    .padding([8, 12])
+    .on_press_maybe(msg)
+    .style(secondary)
+}
+
+/// Keep the hit area and the visual highlight identical, including empty space.
+pub(super) fn clickable_panel<'a>(
+    colors: Colors,
+    content: impl Into<Ui<'a>>,
+    msg: Option<Msg>,
+) -> button::Button<'a, Msg> {
+    button(content)
+        .on_press_maybe(msg)
+        .width(Fill)
+        .padding(14)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let pressed = status == button::Status::Pressed;
+            button::Style {
+                background: Some(
+                    if pressed {
+                        colors.edge
+                    } else if hovered {
+                        colors.field
+                    } else {
+                        colors.panel
+                    }
+                    .into(),
+                ),
+                text_color: INK,
+                border: border::rounded(12)
+                    .width(if hovered { 2. } else { 1. })
+                    .color(if hovered { colors.accent } else { colors.edge }),
+                shadow: if hovered {
+                    Shadow {
+                        color: colors.accent.scale_alpha(0.20),
+                        offset: Vector::new(0., 2.),
+                        blur_radius: 10.,
+                    }
+                } else {
+                    Shadow::default()
+                },
+                ..Default::default()
+            }
+        })
 }
 fn secondary(theme: &iced::Theme, status: button::Status) -> button::Style {
     let palette = theme.extended_palette();
