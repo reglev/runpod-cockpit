@@ -19,6 +19,7 @@ Aufruf:  ./cockpit.py
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +54,7 @@ DEFAULT_RETRY_SECONDS = 60
 MIN_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 3600
 MAX_LOG_LINES = 6000
+LOG_URL = re.compile(r'''\bhttps?://[^\s<>"'`\x00-\x1f]+''', re.IGNORECASE)
 
 _ASSIGN_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -155,8 +158,10 @@ def _profile_from_file(
         engine = "ComfyUI"
     else:
         engine = "unbekannt"
-    opencode_url = values.get("STRATA_OPENCODE_BASEURL") or values.get(
-        "LLAMACPP_OPENCODE_BASEURL", ""
+    opencode_url = (
+        values.get("STRATA_OPENCODE_BASEURL")
+        or values.get("LLAMACPP_OPENCODE_BASEURL")
+        or values.get("VLLM_OPENCODE_BASEURL", "")
     )
     return Profile(
         key=key,
@@ -276,9 +281,9 @@ def profile_label(profile: Profile) -> str:
     return f"{profile.key}  ·  {profile.engine}"
 
 
-def profile_info_text(profile: Profile) -> str:
-    parts = [f"Gruppe: {profile.group}"]
-    if profile.engine:
+def profile_info_text(profile: Profile, *, compact: bool = False) -> str:
+    parts = [] if compact else [f"Gruppe: {profile.group}"]
+    if profile.engine and not compact:
         parts.append(f"Engine: {profile.engine}")
     if profile.pod_name:
         parts.append(f"Pod: {profile.pod_name}")
@@ -658,16 +663,26 @@ def derive_cockpit_status(
     total = readiness.get("Gesamtstatus", "")
     volume_full = volume.upper().startswith("NICHT BEREIT")
     pod_ready = pod.upper().startswith("BEREIT")
+    pod_starting = pod.upper().startswith("STARTET")
     tunnel_ready = tunnel.upper().startswith(("BEREIT", "NICHT NÖTIG"))
     tunnel_missing = tunnel.upper().startswith("NICHT BEREIT")
     tunnel_not_needed = tunnel.upper().startswith("NICHT NÖTIG")
-    pod_running = selected_active or "Pod läuft" in pod
+    pod_running = selected_active or "Pod läuft" in pod or pod_starting
 
     if volume_full:
         label = "POD läuft, Volume voll" if pod_running else "Volume voll, kein POD aktiv"
         if selected is not None and selected.volume:
             label += f" ({selected.volume})"
         return ("orange", label + extra_suffix, "volume", None)
+
+    if pod_starting:
+        detail = pod.split("—", 1)[1].strip() if "—" in pod else pod
+        return (
+            "starting",
+            f"Start läuft — {profile_text}: {detail}{extra_suffix}",
+            None,
+            None,
+        )
 
     if pod_ready and tunnel_ready and total.upper().startswith("BEREIT"):
         if tunnel_not_needed:
@@ -871,6 +886,8 @@ _FATAL_PATTERNS = (
     "zu alt (mind.",
     "Unbekanntes Argument",
     "ist kein Strata-Profil",
+    "ist kein llama.cpp-Profil",
+    "ist kein vLLM-Profil",
     "ist kein Ollama-Profil",
     "Permission denied",
     "No such file or directory",
@@ -901,11 +918,25 @@ def should_retry_output(output: str) -> bool:
     return any(pattern.lower() in text for pattern in _RETRY_PATTERNS)
 
 
+def format_elapsed(seconds: float) -> str:
+    """Formatiert eine Laufzeit als m:ss (für die Statuszeile)."""
+    total = max(0, int(seconds))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def format_busy_state(label: str, elapsed: float, *, long_running: bool) -> str:
+    """Statuszeile während einer laufenden Aktion, mit Laufzeit/Hinweis."""
+    text = f"{label} — läuft seit {format_elapsed(elapsed)}"
+    if long_running:
+        text += " · läuft noch, Details im Log unten"
+    return text
+
+
 class CockpitApp:
     def __init__(self, root: "tk.Tk") -> None:
         self.root = root
         self.root.title("Runpod Cockpit")
-        self.root.geometry("1040x780")
+        self.root.geometry("1180x820")
         self.root.minsize(860, 640)
 
         self.all_profiles: list[Profile] = []
@@ -937,6 +968,11 @@ class CockpitApp:
         self._fix_action: str | None = None
         self._fix_conflict: Profile | None = None
         self._status_error = ""
+        self._busy_label = ""
+        self._busy_started_at: float | None = None
+        self._busy_timer: str | None = None
+        self._wave_job: str | None = None
+        self._wave_phase = 0.0
         self._icon: "tk.PhotoImage | None" = None
 
         self._build_style()
@@ -949,376 +985,375 @@ class CockpitApp:
         threading.Thread(target=self._usage_loop, daemon=True).start()
 
     # ------------------------------------------------------------------ UI
-    def _build_style(self) -> None:
-        style = ttk.Style(self.root)
-        for theme in ("clam", "alt", "default"):
-            if theme in style.theme_names():
-                style.theme_use(theme)
-                break
-        self.font_family = tkfont.nametofont("TkDefaultFont").actual("family")
-        self.bg_color = "#11161c"
-        self.panel_color = "#1b232c"
-        self.fg_color = "#e5e7eb"
-        self.muted_color = "#94a3b8"
-        self.accent_color = "#f59e0b"
-        self.root.configure(bg=self.bg_color)
+    # Background, surface, input, border, accent, secondary accent
+    THEMES = {
+        "Aurora": ("#080e19", "#111c2d", "#1b2b41", "#2a3b54", "#56f2d0", "#839fff"),
+        "Darkmode": ("#050505", "#141414", "#242424", "#393939", "#b4f797", "#dedede"),
+        "Papier": ("#202932", "#303d49", "#415263", "#526578", "#a3d9ff", "#d8eaff"),
+    }
 
-        style.configure(
-            ".",
-            background=self.bg_color,
-            foreground=self.fg_color,
-            fieldbackground=self.panel_color,
-        )
-        style.configure("TFrame", background=self.bg_color)
-        style.configure("TLabel", background=self.bg_color, foreground=self.fg_color)
-        style.configure("Dim.TLabel", foreground=self.muted_color, background=self.bg_color)
-        style.configure("Warn.TLabel", foreground="#fbbf24", background=self.bg_color)
-        style.configure("Error.TLabel", foreground="#f87171", background=self.bg_color)
-        style.configure(
-            "TButton",
-            background="#26313d",
-            foreground=self.fg_color,
-            bordercolor="#3b4a5a",
-            lightcolor="#26313d",
-            darkcolor="#26313d",
-            padding=(8, 4),
-        )
-        style.map(
-            "TButton",
-            background=[("active", "#334155"), ("disabled", "#1b232c")],
-            foreground=[("disabled", "#64748b")],
-        )
-        style.configure(
-            "Accent.TButton",
-            font=(self.font_family, 10, "bold"),
-            background=self.accent_color,
-            foreground="#111827",
-            bordercolor="#fbbf24",
-            lightcolor=self.accent_color,
-            darkcolor=self.accent_color,
-        )
-        style.map(
-            "Accent.TButton",
-            background=[("active", "#d97706"), ("disabled", "#3f3f46")],
-            foreground=[("disabled", "#71717a")],
-        )
-        style.configure(
-            "Danger.TButton",
-            foreground="#fca5a5",
-            background="#3b1d1d",
-            bordercolor="#7f1d1d",
-            lightcolor="#3b1d1d",
-            darkcolor="#3b1d1d",
-        )
-        style.map(
-            "Danger.TButton",
-            background=[("active", "#7f1d1d")],
-            foreground=[("disabled", "#71717a")],
-        )
-        style.configure(
-            "TLabelframe",
-            background=self.bg_color,
-            bordercolor="#334155",
-            lightcolor="#334155",
-            darkcolor="#334155",
-        )
-        style.configure(
-            "TLabelframe.Label",
-            background=self.bg_color,
-            foreground=self.muted_color,
-        )
-        style.configure("TCheckbutton", background=self.bg_color, foreground=self.fg_color)
-        style.map("TCheckbutton", background=[("active", self.bg_color)])
-        style.configure(
-            "TCombobox",
-            fieldbackground=self.panel_color,
-            background=self.panel_color,
-            foreground=self.fg_color,
-            arrowcolor=self.fg_color,
-            bordercolor="#3b4a5a",
-        )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", self.panel_color)],
-            foreground=[("readonly", self.fg_color)],
-        )
-        style.configure(
-            "TSpinbox",
-            fieldbackground=self.panel_color,
-            background=self.panel_color,
-            foreground=self.fg_color,
-            arrowcolor=self.fg_color,
-        )
-        style.configure("Vertical.TScrollbar", background=self.panel_color, arrowcolor=self.fg_color)
+    def _build_style(self) -> None:
+        self.style = ttk.Style(self.root)
+        self.style.theme_use("clam")
+        self.font_family = tkfont.nametofont("TkDefaultFont").actual("family")
+        self.theme_file = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "runpod-cockpit/theme"
+        try:
+            name = self.theme_file.read_text().strip()
+        except (OSError, UnicodeError):
+            name = ""
+        self.theme_var = tk.StringVar(value=name if name in self.THEMES else "Aurora")
+        self._apply_theme()
+
+    def _apply_theme(self, event=None) -> None:
+        name = self.theme_var.get()
+        bg, panel, field, edge, accent, secondary = self.THEMES[name]
+        self.bg_color, self.panel_color, self.accent_color = bg, panel, accent
+        self.fg_color, self.muted_color = fg, muted = "#f1f5ff", "#a2aec3"
+        self.root.configure(bg=bg)
+        style = self.style
+        bold = (self.font_family, 10, "bold")
+        style.configure(".", background=bg, foreground=fg, fieldbackground=field,
+                        bordercolor=edge, lightcolor=edge, darkcolor=edge, focuscolor=secondary)
+        style.configure("Card.TFrame", background=panel)
+        style.configure("Line.TFrame", background=edge)
+        style.configure("Dim.TLabel", foreground=muted)
+        style.configure("Warn.TLabel", foreground="#ffbf69")
+        style.configure("Error.TLabel", foreground="#ff8799")
+        style.configure("Card.TLabel", background=panel, foreground=muted)
+        style.configure("Title.Card.TLabel", font=bold, foreground=fg)
+        compact = name == "Darkmode"
+        paper = name == "Papier"
+        mono = tkfont.nametofont("TkFixedFont").actual("family")
+        style.configure("Metric.Card.TLabel", font=(mono, 11, "bold") if compact else (self.font_family, 16, "bold"), foreground=fg)
+        style.configure("Console.TFrame", background="#f4f6f8" if paper else panel)
+        style.configure("Console.TLabel", background="#f4f6f8" if paper else panel,
+                        foreground="#23384b" if paper else fg, font=(mono, 10, "bold") if compact else bold)
+        style.configure("Balance.Metric.Card.TLabel", foreground=accent)
+        style.configure("Badge.TLabel", background=field, foreground=secondary, padding=(9, 5), font=bold)
+        style.configure("TButton", padding=(10, 6), width=0, relief="flat")
+        for key, base, ink, hover in (
+            ("TButton", field, fg, edge), ("Accent.TButton", accent, bg, fg),
+            ("Danger.TButton", "#39212f", "#ff99a8", "#582737"),
+        ):
+            style.configure(key, background=base, foreground=ink, borderwidth=0,
+                            font=bold if key == "Accent.TButton" else "TkDefaultFont")
+            style.map(key, background=[("disabled", field), ("pressed", secondary), ("active", hover)],
+                      foreground=[("disabled", "#8190a9"), ("pressed", bg)])
+        for key in ("TCombobox", "TSpinbox"):
+            style.configure(key, padding=5, background=field, arrowcolor=accent,
+                            lightcolor=field, darkcolor=field, selectbackground=field, selectforeground=fg)
+            style.map(key, fieldbackground=[("readonly", field)], foreground=[("disabled", muted), ("readonly", fg)],
+                      bordercolor=[("focus", accent), ("active", secondary)], background=[("active", edge)])
+        for option, value in (("background", field), ("foreground", fg), ("selectBackground", accent), ("selectForeground", bg)):
+            self.root.option_add(f"*TCombobox*Listbox.{option}", value)
+        style.configure("Card.TCheckbutton", background=panel, foreground=muted, indicatorbackground=field)
+        style.map("Card.TCheckbutton", background=[("active", panel)], foreground=[("active", fg)],
+                  indicatorbackground=[("selected", accent), ("!selected", field)])
+        style.configure("Vertical.TScrollbar", background=edge, troughcolor=panel, arrowcolor=muted,
+                        bordercolor=panel, width=11, arrowsize=11)
+        style.map("Vertical.TScrollbar", background=[("active", secondary), ("!active", edge)])
+        if event is not None:
+            self._layout_theme()
+            self._render_top_status()
+            try:
+                self.theme_file.parent.mkdir(parents=True, exist_ok=True)
+                self.theme_file.write_text(name)
+            except OSError as exc:
+                self._append_log(f"Design konnte nicht gespeichert werden: {exc}")
+
+    def _layout_theme(self) -> None:
+        name = self.theme_var.get()
+        compact = name == "Darkmode"
+        paper = name == "Papier"
+        _, panel, _, edge, accent, _ = self.THEMES[name]
+        self._draw_banner()
+        self._draw_metrics()
+        short_titles = ("Guthaben", "Podkosten", "Pro Stunde", "Limit")
+        for i, (icon, label) in enumerate(zip(self.metric_icons, self.metrics)):
+            card = label.master
+            card.master.grid_configure(padx=(0 if compact or not i else 10, 0))
+            card.configure(padding=(9, 8) if compact else (15, 11))
+            self.metric_titles[i].configure(text=short_titles[i] if compact else self.METRIC_TITLES[i])
+            if compact:
+                icon.grid_remove()
+                label.grid_configure(row=0, column=1, sticky="e", pady=0)
+            else:
+                icon.grid()
+                label.grid_configure(row=1, column=0, sticky="w", pady=(3, 0))
+
+        status_width = 3 if compact else 5 if paper else 4
+        self.consoles.columnconfigure(0, weight=status_width)
+        self.consoles.columnconfigure(1, weight=10 - status_width)
+        for widget in (self.status_text, self.log_text):
+            surface, ink, highlight, selection = panel, self.fg_color, accent, edge
+            if paper:
+                surface = "#e5ebf0" if widget is self.status_text else "#ffffff"
+                ink, highlight, selection = "#142230", "#005b88", "#b4dbff"
+            elif compact:
+                surface, ink = "#050505", "#d7e1d4"
+            inset = 10 if paper else 6 if compact else 1
+            widget.configure(bg=surface, fg=ink, selectbackground=selection, selectforeground=ink,
+                             padx=inset, pady=inset, spacing3=1 if compact else 5 if paper else 4)
+            widget.tag_configure("highlight", foreground=highlight)
+        self.log_text.tag_configure("url", foreground="#005ba1" if paper else "#83ceff", underline=True)
+        self.log_text.tag_raise("sel")
+
+    def _draw_banner(self, event=None) -> None:
+        self._stop_wave()
+        canvas = self.banner
+        canvas.delete("all")
+        bg, _, _, _, accent, secondary = self.THEMES[self.theme_var.get()]
+        canvas.configure(bg=bg)
+        w, h = canvas.winfo_width(), canvas.winfo_height()
+        if self.theme_var.get() == "Darkmode":
+            if canvas.winfo_ismapped():
+                self._wave_lines = [canvas.create_line(0, 0, 1, 1, smooth=True, splinesteps=3)
+                                    for _ in range(11)]
+                self._wave_color = None
+                self._wave_time = time.monotonic()
+                self._animate_wave()
+            return
+        if self.theme_var.get() == "Papier":
+            for x in range(4, w, 12):
+                for y in range(-12, 13, 12):
+                    canvas.create_oval(x, h//2+y, x+2, h//2+y+2, fill=accent, outline="")
+            return
+        # Two interwoven wave fronts, drawn only on resize or theme change.
+        for i in range(17):
+            t = i / 16
+            color = "#" + "".join(
+                f"{round(int(accent[k:k+2], 16) * (1-t) + int(secondary[k:k+2], 16) * t):02x}"
+                for k in (1, 3, 5)
+            )
+            points = []
+            for j in range(121):
+                x = j / 120
+                y = .58 + math.sin(math.pi*x)**2 * (.34*math.sin(10*x + 2*t) + .14*math.cos(5*x - 4*t))
+                points.extend((x*w, y*h))
+            canvas.create_line(points, fill=color)
+
+    def _stop_wave(self, event=None) -> None:
+        if self._wave_job is not None:
+            self.root.after_cancel(self._wave_job)
+            self._wave_job = None
+
+    def _animate_wave(self) -> None:
+        # Statussignal, keine gemessene GPU-Auslastung.
+        if self.busy or self._status_state == "starting":
+            color, speed, amplitude = (77, 213, 255), 4.8, .44
+        elif self._status_state == "orange":
+            color, speed, amplitude = (255, 167, 72), 1.6, .32
+        elif self._status_state == "green" or any(_pod_is_active(p) for p in self._pods):
+            color, speed, amplitude = (155, 255, 126), 2.4, .37
+        else:
+            color, speed, amplitude = (136, 158, 165), .75, .12
+
+        now = time.monotonic()
+        self._wave_phase += min(now - self._wave_time, .12) * speed
+        self._wave_time = now
+        phase = self._wave_phase
+        canvas = self.banner
+        w, h = canvas.winfo_width(), canvas.winfo_height()
+        if color != self._wave_color:
+            for i, line in enumerate(self._wave_lines):
+                brightness = .18 + .82 * (1 - i / 10) ** 2
+                ink = "#" + "".join(f"{round(c * brightness):02x}" for c in color)
+                canvas.itemconfigure(line, fill=ink)
+            canvas.tag_raise(self._wave_lines[0])
+            self._wave_color = color
+
+        # Auslaufende Enden und leicht versetzte Wellen bilden ein Lichtband.
+        count = max(32, min(96, w // 6))
+        points = [[] for _ in self._wave_lines]
+        for j in range(count + 1):
+            x = j / count
+            envelope = h * amplitude * math.sin(math.pi * x)
+            for i, path in enumerate(points):
+                wave = .68 * math.sin(15*x - phase + i*.21) + .32 * math.sin(23*x - 1.7*phase - i*.16)
+                path.extend((x*w, h/2 + envelope*wave))
+        for line, path in zip(self._wave_lines, points):
+            canvas.coords(line, *path)
+        self._wave_job = self.root.after(65 if speed < 1 else 33, self._animate_wave)
+
+    def _draw_metrics(self) -> None:
+        _, panel, field, _, accent, secondary = self.THEMES[self.theme_var.get()]
+        for i, icon in enumerate(self.metric_icons):
+            icon.delete("all")
+            icon.configure(bg=panel)
+            ink = accent if i == 0 else secondary
+            icon.create_oval(1, 1, 39, 39, fill=field, outline="")
+            if i == 0:
+                icon.create_rectangle(10, 13, 30, 27, outline=ink, width=2)
+                icon.create_line(10, 18, 30, 18, fill=ink, width=2)
+                icon.create_line(14, 23, 19, 23, fill=ink, width=2)
+            elif i == 1:
+                for y in (11, 22):
+                    icon.create_rectangle(10, y, 30, y + 7, outline=ink, width=2)
+                    icon.create_line(14, y + 3, 17, y + 3, fill=ink, width=2)
+            elif i == 2:
+                icon.create_line(8, 21, 14, 21, 18, 11, 22, 29, 26, 21, 32, 21, fill=ink, width=2)
+            else:
+                icon.create_arc(10, 12, 30, 32, start=-25, extent=230, style="arc", outline=ink, width=2)
+                icon.create_line(20, 23, 25, 17, fill=ink, width=2)
+
+    def _card(self, parent, **grid):
+        border = ttk.Frame(parent, style="Line.TFrame", padding=1)
+        border.grid(sticky="nsew", **grid)
+        card = ttk.Frame(border, style="Card.TFrame", padding=(15, 11))
+        card.pack(fill="both", expand=True)
+        return card
+
+    METRIC_TITLES = ("Guthaben", "Aktive Pods bisher", "Verbrauch / Stunde", "Ausgabenlimit")
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=12)
+        outer = ttk.Frame(self.root, padding=(20, 8, 20, 12))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(6, weight=1)
-
+        outer.rowconfigure(3, weight=1)
         header = ttk.Frame(outer)
-        header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(4, weight=1)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        try:
+            self._icon = tk.PhotoImage(file=str(REPO / "assets/runpod-icon-64.png"))
+            self.root.iconphoto(True, self._icon)
+            ttk.Label(header, image=self._icon).pack(side="left", padx=(0, 10))
+        except tk.TclError:
+            pass
+        ttk.Label(header, text="Runpod Cockpit", font=(self.font_family, 18, "bold")).pack(side="left")
+        theme = ttk.Combobox(header, textvariable=self.theme_var, values=list(self.THEMES), state="readonly", width=11)
+        theme.pack(side="right")
+        theme.bind("<<ComboboxSelected>>", self._apply_theme)
+        ttk.Label(header, text="Design", style="Dim.TLabel").pack(side="right", padx=(18, 7))
+        self.destroy_btn = ttk.Button(header, text="Volumes", command=self.on_volumes)
+        self.destroy_btn.pack(side="right")
+        self.pods_btn = ttk.Button(header, text="Pods", command=self.on_pods)
+        self.pods_btn.pack(side="right", padx=7)
+        self.banner = tk.Canvas(header, height=62, width=1, highlightthickness=0)
+        self.banner.pack(fill="x", expand=True, padx=22)
+        self.banner.bind("<Configure>", self._draw_banner)
+        self.banner.bind("<Map>", self._draw_banner)
+        self.banner.bind("<Unmap>", self._stop_wave)
 
-        icon_path = next(
-            (
-                REPO / "assets" / name
-                for name in ("runpod-icon-64.png", "runpod-icon.png")
-                if (REPO / "assets" / name).is_file()
-            ),
-            REPO / "assets" / "runpod-icon.png",
-        )
-        if icon_path.is_file():
-            try:
-                self._icon = tk.PhotoImage(file=str(icon_path))
-                self.root.iconphoto(True, self._icon)
-                icon_widget: "tk.Widget" = tk.Label(
-                    header, image=self._icon, bg=self.bg_color
-                )
-            except Exception:  # noqa: BLE001 - Icon ist optional
-                icon_widget = tk.Label(
-                    header,
-                    text="◆",
-                    bg=self.bg_color,
-                    fg=self.accent_color,
-                    font=(self.font_family, 16, "bold"),
-                )
-        else:
-            icon_widget = tk.Label(
-                header,
-                text="◆",
-                bg=self.bg_color,
-                fg=self.accent_color,
-                font=(self.font_family, 16, "bold"),
-            )
-        icon_widget.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        metrics = ttk.Frame(outer)
+        metrics.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        self.metrics = []
+        self.metric_icons = []
+        self.metric_titles = []
+        for i, title in enumerate(self.METRIC_TITLES):
+            metrics.columnconfigure(i, weight=1, uniform="metrics")
+            card = self._card(metrics, row=0, column=i, padx=(10 if i else 0, 0))
+            icon = tk.Canvas(card, width=40, height=40, highlightthickness=0)
+            card.columnconfigure(0, weight=1)
+            icon.grid(row=0, column=1, rowspan=2)
+            self.metric_icons.append(icon)
+            caption = ttk.Label(card, text=title, style="Card.TLabel")
+            caption.grid(row=0, column=0, sticky="w")
+            self.metric_titles.append(caption)
+            label = ttk.Label(card, text="—", style="Balance.Metric.Card.TLabel" if not i else "Metric.Card.TLabel")
+            self.metrics.append(label)
 
-        ttk.Label(header, text="Gruppe:").grid(row=0, column=1, sticky="w")
-        self.group_combo = ttk.Combobox(
-            header,
-            textvariable=self.group_var,
-            state="readonly",
-            width=18,
-        )
-        self.group_combo.grid(row=0, column=2, sticky="w", padx=(6, 12))
-        self.group_combo.bind("<<ComboboxSelected>>", self._on_group_change)
-        ttk.Label(header, text="Profil:").grid(row=0, column=3, sticky="w")
-        self.profile_combo = ttk.Combobox(
-            header,
-            textvariable=self.profile_var,
-            state="readonly",
-            width=34,
-        )
-        self.profile_combo.grid(row=0, column=4, sticky="w", padx=(6, 6))
-        self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_change)
-        self.engine_badge = tk.Label(
-            header,
-            text="",
-            font=(self.font_family, 9, "bold"),
-            padx=8,
-            pady=2,
-            bg="#64748b",
-            fg="#ffffff",
-        )
-        self.engine_badge.grid(row=0, column=5, sticky="e", padx=(0, 6))
-        self.rename_btn = ttk.Button(
-            header, text="✎ Umbenennen…", command=self.on_rename_profile
-        )
-        self.rename_btn.grid(row=0, column=6, sticky="e", padx=(0, 6))
-        ttk.Button(header, text="⟳ Profile", command=self._reload_profiles).grid(
-            row=0, column=7, sticky="e"
-        )
-
-        self.status_bar = tk.Frame(header, bg="#334155", padx=12, pady=9)
-        self.status_bar.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(10, 0))
-        self.status_dot = tk.Label(
-            self.status_bar,
-            text="●",
-            bg="#334155",
-            fg="#ffffff",
-            font=(self.font_family, 14, "bold"),
-        )
-        self.status_dot.pack(side="left", padx=(0, 8))
-        self.status_label = tk.Label(
-            self.status_bar,
-            text="Status wird geprüft …",
-            bg="#334155",
-            fg="#ffffff",
-            anchor="w",
-            justify="left",
-            font=(self.font_family, 11, "bold"),
-        )
+        control = self._card(outer, row=2, column=0, pady=(0, 12))
+        control.columnconfigure(1, weight=1)
+        for i, (title, variable, callback) in enumerate((("Gruppe", self.group_var, self._on_group_change),
+                                                         ("Profil", self.profile_var, self._on_profile_change))):
+            ttk.Label(control, text=title, style="Card.TLabel").grid(row=0, column=i, sticky="w", pady=(0, 4))
+            combo = ttk.Combobox(control, textvariable=variable, state="readonly", width=19 if not i else 10)
+            combo.grid(row=1, column=i, sticky="ew", padx=(0, 10))
+            combo.bind("<<ComboboxSelected>>", callback)
+            if i:
+                self.profile_combo = combo
+            else:
+                self.group_combo = combo
+        self.engine_badge = ttk.Label(control, style="Badge.TLabel")
+        self.engine_badge.grid(row=1, column=2, padx=(0, 10))
+        self.rename_btn = ttk.Button(control, text="Umbenennen", command=self.on_rename_profile)
+        self.rename_btn.grid(row=1, column=3, padx=(0, 7))
+        ttk.Button(control, text="⟳ Profile", command=self._reload_profiles).grid(row=1, column=4)
+        self.info_label = ttk.Label(control, style="Card.TLabel", justify="left")
+        self.info_label.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(9, 0))
+        self.status_bar = tk.Frame(control, padx=12, pady=6, bg=self.panel_color)
+        self.status_bar.grid(row=3, column=0, columnspan=5, sticky="ew", pady=11)
+        self.status_dot = tk.Label(self.status_bar, text="●", font=(self.font_family, 14))
+        self.status_dot.pack(side="left", padx=(0, 9))
+        self.fix_btn = ttk.Button(self.status_bar, command=self.on_fix_problem, style="Accent.TButton")
+        self.status_label = tk.Label(self.status_bar, anchor="w", justify="left", font=(self.font_family, 11, "bold"))
         self.status_label.pack(side="left", fill="x", expand=True)
-        self.fix_btn = tk.Button(
-            self.status_bar,
-            text="Problem beheben",
-            command=self.on_fix_problem,
-            state="disabled",
-            bg=self.accent_color,
-            fg="#111827",
-            activebackground="#d97706",
-            activeforeground="#111827",
-            disabledforeground="#71717a",
-            relief="flat",
-            padx=10,
-            pady=3,
-            font=(self.font_family, 9, "bold"),
-        )
-        self.fix_btn.pack(side="right", padx=(10, 0))
-
-        self.usage_label = ttk.Label(
-            header,
-            text="Credits: werden geladen …",
-            style="Dim.TLabel",
-            anchor="w",
-        )
-        self.usage_label.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(5, 0))
-
-        self.info_label = ttk.Label(
-            outer,
-            text="",
-            style="Dim.TLabel",
-            justify="left",
-            anchor="w",
-            wraplength=980,
-        )
-        self.info_label.grid(row=1, column=0, sticky="ew", pady=(8, 4))
-        outer.bind(
-            "<Configure>",
-            lambda event: (
-                self.info_label.configure(wraplength=max(300, event.width - 30)),
-                self.status_label.configure(wraplength=max(300, event.width - 360)),
-            ),
-        )
-
-        self.command_label = ttk.Label(
-            outer, textvariable=self.command_var, style="Dim.TLabel", anchor="w"
-        )
-        self.command_label.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-
-        actions = ttk.Frame(outer)
-        actions.grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        self.start_btn = ttk.Button(
-            actions, text="▶ Starten", style="Accent.TButton", command=self.on_start
-        )
-        self.start_btn.pack(side="left")
+        control.bind("<Configure>", lambda e: (
+            self.info_label.configure(wraplength=max(300, e.width - 38)),
+            self.status_label.configure(wraplength=max(300, e.width - 335)),
+        ))
+        actions = ttk.Frame(control, style="Card.TFrame")
+        actions.grid(row=4, column=0, columnspan=5, sticky="ew")
+        self.start_btn = ttk.Button(actions, style="Accent.TButton", command=self.on_start)
         self.status_btn = ttk.Button(actions, text="⟳ Status", command=self.refresh_status)
-        self.status_btn.pack(side="left", padx=(6, 0))
-        self.stop_btn = ttk.Button(
-            actions, text="■ Stoppen (Pod entfernen)", command=self.on_stop
-        )
-        self.stop_btn.pack(side="left", padx=(6, 0))
-        self.destroy_btn = ttk.Button(
-            actions,
-            text="Volumes…",
-            command=self.on_volumes,
-        )
-        self.destroy_btn.pack(side="left", padx=(6, 0))
-        self.pods_btn = ttk.Button(
-            actions,
-            text="Pods…",
-            command=self.on_pods,
-        )
-        self.pods_btn.pack(side="left", padx=(6, 0))
-
-        self.cancel_btn = ttk.Button(
-            actions, text="Aktion abbrechen", command=self.on_cancel, state="disabled"
-        )
+        self.stop_btn = ttk.Button(actions, text="■ Stoppen (Pod entfernen)", style="Danger.TButton", command=self.on_stop)
+        for btn in (self.start_btn, self.status_btn, self.stop_btn):
+            btn.pack(side="left", padx=(0, 8))
+        self.cancel_btn = ttk.Button(actions, text="Aktion abbrechen", command=self.on_cancel, state="disabled")
         self.cancel_btn.pack(side="right")
-        ttk.Button(actions, text="Log leeren", command=self._clear_log).pack(
-            side="right", padx=(0, 6)
-        )
+        options = ttk.Frame(control, style="Card.TFrame")
+        options.grid(row=5, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        ttk.Checkbutton(options, text="Bei GPU-Engpass erneut starten alle", variable=self.retry_var,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.retry_spin = ttk.Spinbox(options, from_=MIN_RETRY_SECONDS, to=MAX_RETRY_SECONDS,
+                                      increment=15, textvariable=self.retry_delay_var, width=5)
+        self.retry_spin.pack(side="left", padx=5)
+        ttk.Label(options, text="Sekunden", style="Card.TLabel").pack(side="left")
+        ttk.Checkbutton(options, text=f"Status alle {STATUS_INTERVAL_MS // 1000} s aktualisieren",
+                        variable=self.auto_status_var, style="Card.TCheckbutton",
+                        command=self._on_auto_status_toggle).pack(side="right")
 
-        options = ttk.LabelFrame(outer, text="Optionen", padding=8)
-        options.grid(row=4, column=0, sticky="new", pady=(0, 8))
-        options.columnconfigure(1, weight=1)
-
-        ttk.Checkbutton(
-            options,
-            text="Start bei nicht verfügbarer GPU automatisch wiederholen",
-            variable=self.retry_var,
-        ).grid(row=0, column=0, sticky="w")
-        retry_box = ttk.Frame(options)
-        retry_box.grid(row=0, column=1, sticky="w", padx=(12, 0))
-        ttk.Label(retry_box, text="alle").pack(side="left")
-        self.retry_spin = ttk.Spinbox(
-            retry_box,
-            from_=MIN_RETRY_SECONDS,
-            to=MAX_RETRY_SECONDS,
-            increment=15,
-            textvariable=self.retry_delay_var,
-            width=6,
-        )
-        self.retry_spin.pack(side="left", padx=4)
-        ttk.Label(retry_box, text="Sekunden").pack(side="left")
-
-        ttk.Checkbutton(
-            options,
-            text=f"Status automatisch alle {STATUS_INTERVAL_MS // 1000} s aktualisieren",
-            variable=self.auto_status_var,
-            command=self._on_auto_status_toggle,
-        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
-
-        status_frame = ttk.LabelFrame(outer, text="Status", padding=6)
-        status_frame.grid(row=5, column=0, sticky="nsew")
-        status_frame.columnconfigure(0, weight=1)
-        status_frame.rowconfigure(0, weight=1)
-        self.status_text = tk.Text(
-            status_frame,
-            height=7,
-            wrap="word",
-            relief="flat",
-            background=self.panel_color,
-            foreground=self.fg_color,
-            insertbackground=self.fg_color,
-            selectbackground="#334155",
-            font="TkFixedFont",
-            state="disabled",
-        )
-        self.status_text.grid(row=0, column=0, sticky="nsew")
-        status_scroll = ttk.Scrollbar(
-            status_frame, orient="vertical", command=self.status_text.yview
-        )
-        status_scroll.grid(row=0, column=1, sticky="ns")
-        self.status_text.configure(yscrollcommand=status_scroll.set)
-
-        log_frame = ttk.LabelFrame(outer, text="Ausgabe / Log", padding=6)
-        log_frame.grid(row=6, column=0, sticky="nsew", pady=(8, 0))
-        outer.rowconfigure(6, weight=2)
-        log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(0, weight=1)
-        self.log_text = tk.Text(
-            log_frame,
-            height=14,
-            wrap="word",
-            relief="flat",
-            background="#0b0f14",
-            foreground="#d1d5db",
-            insertbackground="#d1d5db",
-            selectbackground="#334155",
-            font="TkFixedFont",
-            state="disabled",
-        )
-        self.log_text.grid(row=0, column=0, sticky="nsew")
-        log_scroll = ttk.Scrollbar(
-            log_frame, orient="vertical", command=self.log_text.yview
-        )
-        log_scroll.grid(row=0, column=1, sticky="ns")
-        self.log_text.configure(yscrollcommand=log_scroll.set)
-
+        self.consoles = consoles = ttk.Frame(outer)
+        consoles.grid(row=3, column=0, sticky="nsew")
+        consoles.rowconfigure(0, weight=1)
+        consoles.columnconfigure(0, weight=4, uniform="console")
+        consoles.columnconfigure(1, weight=6, uniform="console")
+        self.status_text = self._console(consoles, 0, "Systemstatus", "Befehle", self._show_commands)
+        self.log_text = self._console(consoles, 1, "Ausgabe / Log", "Leeren", self._clear_log)
+        self.log_text.tag_bind("url", "<Enter>", lambda e: e.widget.configure(cursor="hand2"))
+        self.log_text.tag_bind("url", "<Leave>", lambda e: e.widget.configure(cursor="xterm"))
+        self.log_text.tag_bind("url", "<ButtonRelease-1>", self._open_log_url)
+        self._layout_theme()
         footer = ttk.Frame(outer)
-        footer.grid(row=7, column=0, sticky="ew", pady=(8, 0))
-        footer.columnconfigure(0, weight=1)
-        ttk.Label(footer, textvariable=self.state_var, anchor="w").grid(
-            row=0, column=0, sticky="w"
-        )
-        ttk.Label(
-            footer,
-            textvariable=self.status_time_var,
-            style="Dim.TLabel",
-            anchor="e",
-        ).grid(row=0, column=1, sticky="e")
+        footer.grid(row=4, column=0, sticky="ew", pady=(9, 0))
+        ttk.Label(footer, textvariable=self.status_time_var, style="Dim.TLabel").pack(side="right")
+        ttk.Label(footer, textvariable=self.state_var).pack(side="left")
+        self._render_top_status()
+
+    def _console(self, parent, column, title, action, callback):
+        card = self._card(parent, row=0, column=column, padx=(12 if column else 0, 0))
+        card.configure(style="Console.TFrame")
+        card.columnconfigure(0, weight=1)
+        card.rowconfigure(1, weight=1)
+        bar = ttk.Frame(card, style="Console.TFrame")
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        ttk.Label(bar, text=title, style="Console.TLabel").pack(side="left")
+        ttk.Button(bar, text=action, command=callback, padding=(8, 3)).pack(side="right")
+        widget = tk.Text(card, width=1, height=1, wrap="word", relief="flat", highlightthickness=0,
+                         font="TkFixedFont", spacing3=4, state="disabled")
+        widget.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(card, orient="vertical", command=widget.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        def update_scroll(first, last):
+            scroll.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                scroll.grid_remove()
+            else:
+                scroll.grid()
+
+        widget.configure(yscrollcommand=update_scroll)
+        return widget
+
+    def _show_commands(self) -> None:
+        messagebox.showinfo("Profilbefehle", self.command_var.get().replace("   ·   ", "\n\n") or "Kein Profil gewählt.", parent=self.root)
+
+    def _render_usage(self, usage: dict) -> None:
+        for label, key in zip(self.metrics, ("balance", "pods_total", "spend_per_hr", "spend_limit")):
+            value = float(usage.get(key) or 0)
+            missing = usage.get("error") or (key == "spend_limit" and value <= 0)
+            label.configure(text="—" if missing else format_money(value))
+        if usage.get("error") and usage["error"] != getattr(self, "_usage_error", None):
+            self._append_log(format_usage_text(usage))
+        self._usage_error = usage.get("error")
 
     def _set_text(self, widget: "tk.Text", text: str) -> None:
         widget.configure(state="normal")
@@ -1326,10 +1361,30 @@ class CockpitApp:
         widget.insert("1.0", text)
         widget.configure(state="disabled")
 
+    def _open_log_url(self, event) -> None:
+        widget = self.log_text
+        index = widget.index(f"@{event.x},{event.y}")
+        if widget.tag_ranges("sel") or "url" not in widget.tag_names(index):
+            return
+        start, end = widget.tag_prevrange("url", f"{index}+1c")
+        url = widget.get(start, end)
+        if not webbrowser.open_new_tab(url):
+            self.state_var.set("Link konnte nicht im Browser geöffnet werden.")
+
     def _append_log(self, text: str) -> None:
         widget = self.log_text
         widget.configure(state="normal")
-        widget.insert("end", text + "\n")
+        tags = ("highlight",) if text.startswith(("$", "Cockpit bereit", ">>>")) else ()
+        offset = 0
+        for match in LOG_URL.finditer(text):
+            url = match.group().rstrip(".,;:!?")
+            for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
+                while url.endswith(right) and url.count(right) > url.count(left):
+                    url = url[:-1]
+            widget.insert("end", text[offset:match.start()], tags)
+            widget.insert("end", url, ("url",))
+            offset = match.start() + len(url)
+        widget.insert("end", text[offset:] + "\n", tags)
         # Sehr lange Starts nicht unbegrenzt im Widget halten.
         line_count = int(widget.index("end-1c").split(".")[0])
         if line_count > MAX_LOG_LINES:
@@ -1357,6 +1412,7 @@ class CockpitApp:
             self.profile_combo.configure(values=[])
             self.profile_var.set("")
             self.info_label.configure(text="Keine Profile in den Runpod-Projekten gefunden.")
+            self._render_top_status()
             self.command_var.set("")
             self._set_engine_badge("")
             self.start_btn.configure(text="▶ Starten")
@@ -1445,23 +1501,24 @@ class CockpitApp:
             self._readiness_fields,
             self._pods_error or self._status_error,
         )
-        colors = {
-            "green": "#15803d",
-            "orange": "#b45309",
-            "info": "#1d4ed8",
-            "neutral": "#475569",
-            "unknown": "#334155",
-        }
-        bg = colors.get(state, "#334155")
+        if current is None:
+            state, text, action, conflict = "unknown", "Kein Profil ausgewählt", None, None
+        bg, ink = {
+            "green": ("#10332f", "#67edbc"),
+            "orange": ("#37291f", "#ffc477"),
+            "info": ("#192c49", "#97caff"),
+            "starting": ("#103341", "#7de7ff"),
+        }.get(state, (self.THEMES[self.theme_var.get()][2], self.fg_color))
         self._status_state = state
         self._fix_action = action
         self._fix_conflict = conflict
         self.status_bar.configure(bg=bg)
-        self.status_dot.configure(bg=bg, fg="#ffffff")
-        self.status_label.configure(bg=bg, text=text)
+        self.status_dot.configure(bg=bg, fg=ink)
+        self.status_label.configure(bg=bg, fg=ink, text=text)
         if action is None:
-            self.fix_btn.configure(state="disabled", text="Alles bereit")
+            self.fix_btn.pack_forget()
         else:
+            self.fix_btn.pack(side="right", before=self.status_label, padx=(10, 0))
             self.fix_btn.configure(
                 text=self._fix_button_label(),
                 state=(
@@ -1474,6 +1531,8 @@ class CockpitApp:
     def _fix_button_label(self) -> str:
         if self._fix_action == "mismatch":
             return "Zum aktiven Profil wechseln"
+        if self._fix_action == "tunnel":
+            return "Tunnel starten"
         if self._fix_action == "start" and self._status_state == "neutral":
             return "Starten"
         return "Problem beheben"
@@ -1494,9 +1553,9 @@ class CockpitApp:
 
     def _status_after_profile_change(self) -> None:
         self._profile_change_job = None
-        if self.busy or self.status_inflight:
-            # Der laufende Status-Abruf gehört noch zum alten Profil bzw. eine
-            # Aktion blockiert den Prozess-Lock — gleich erneut versuchen.
+        if self.status_inflight:
+            # Der laufende Status-Abruf gehört noch zum alten Profil — gleich
+            # erneut versuchen (Statusabfragen laufen parallel zu Aktionen).
             self._profile_change_job = self.root.after(300, self._status_after_profile_change)
             return
         self._set_text(self.status_text, "Status wird geladen …")
@@ -1504,17 +1563,7 @@ class CockpitApp:
         self.refresh_status(quiet=False)
 
     def _set_engine_badge(self, engine: str) -> None:
-        colors = {
-            "Strata": "#5b21b6",
-            "llama.cpp": "#0f766e",
-            "vLLM": "#c2410c",
-            "Ollama": "#334155",
-            "ComfyUI": "#9d174d",
-        }
-        if engine:
-            self.engine_badge.configure(text=f" Engine: {engine} ", bg=colors.get(engine, "#64748b"))
-        else:
-            self.engine_badge.configure(text=" Engine: — ", bg="#94a3b8")
+        self.engine_badge.configure(text=engine or "—")
 
     def _update_profile_info(self) -> None:
         profile = self._current_profile()
@@ -1524,7 +1573,7 @@ class CockpitApp:
             self._set_engine_badge("")
             self.start_btn.configure(text="▶ Starten")
             return
-        self.info_label.configure(text=profile_info_text(profile))
+        self.info_label.configure(text=profile_info_text(profile, compact=True))
         root_label = "." if profile.root == REPO else str(profile.root)
         self.command_var.set(
             f"Befehle: {root_label}/up.sh --conf {profile.key}"
@@ -1541,7 +1590,10 @@ class CockpitApp:
         self.group_combo.configure(state="disabled" if self.busy else "readonly")
         self.profile_combo.configure(state="disabled" if self.busy else "readonly")
         state = "normal" if has_profile and not self.busy else "disabled"
-        if ready and has_profile:
+        starting = self._status_state == "starting"
+        if starting and has_profile:
+            self.start_btn.configure(state="disabled", text="⏳ Start läuft …")
+        elif ready and has_profile:
             self.start_btn.configure(state="disabled", text="✓ Läuft bereits")
         else:
             engine = profile.engine if profile is not None else ""
@@ -1554,9 +1606,11 @@ class CockpitApp:
         self.destroy_btn.configure(state="normal" if not self.busy else "disabled")
         self.pods_btn.configure(state="normal" if not self.busy else "disabled")
         self.status_btn.configure(
-            state="normal" if has_profile and not self.busy and not self.status_inflight else "disabled"
+            state="normal" if has_profile and not self.status_inflight else "disabled"
         )
-        if self._fix_action is not None and has_profile and not self.busy:
+        if starting:
+            self.fix_btn.configure(state="disabled", text="Start läuft …")
+        elif self._fix_action is not None and has_profile and not self.busy:
             self.fix_btn.configure(state="normal", text=self._fix_button_label())
         else:
             self.fix_btn.configure(
@@ -1574,9 +1628,17 @@ class CockpitApp:
         quiet: bool = False,
         tag: str = "log",
         cwd: Path | None = None,
+        tracked: bool = True,
     ) -> tuple[int, str]:
-        """Startet einen Prozess, streamt Ausgabe in die Queue, gibt (rc, out)."""
-        with self.proc_lock:
+        """Startet einen Prozess, streamt Ausgabe in die Queue, gibt (rc, out).
+
+        tracked=False für parallele Statusabfragen während einer Aktion: sie
+        nehmen keinen proc_lock und überschreiben nicht current_proc (Abbruch
+        bezieht sich ausschließlich auf die laufende Aktion).
+        """
+        if tracked:
+            self.proc_lock.acquire()
+        try:
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -1593,7 +1655,8 @@ class CockpitApp:
                 msg = f"FEHLER: {cmd[0]} konnte nicht gestartet werden: {err}"
                 self.events.put(("log", msg))
                 return 127, msg
-            self.current_proc = proc
+            if tracked:
+                self.current_proc = proc
             try:
                 if input_text is not None and proc.stdin is not None:
                     try:
@@ -1612,7 +1675,11 @@ class CockpitApp:
                 rc = proc.wait()
                 return rc, "\n".join(lines)
             finally:
-                self.current_proc = None
+                if tracked:
+                    self.current_proc = None
+        finally:
+            if tracked:
+                self.proc_lock.release()
 
     def _run_script(
         self,
@@ -1622,6 +1689,7 @@ class CockpitApp:
         input_text: str | None = None,
         quiet: bool = False,
         tag: str = "log",
+        tracked: bool = True,
     ) -> tuple[int, str]:
         """Startet ein Projektskript (Default: dieses Repo) über _run_command."""
         project_root = root or REPO
@@ -1631,6 +1699,7 @@ class CockpitApp:
             quiet=quiet,
             tag=tag,
             cwd=project_root,
+            tracked=tracked,
         )
 
     def _terminate_current(self) -> None:
@@ -1660,7 +1729,7 @@ class CockpitApp:
     # ------------------------------------------------------------- Status
     def refresh_status(self, quiet: bool = False) -> None:
         profile = self._current_profile()
-        if profile is None or self.busy or self.status_inflight:
+        if profile is None or self.status_inflight:
             return
         self._start_status(profile, quiet=quiet)
 
@@ -1681,6 +1750,7 @@ class CockpitApp:
                     ["status.sh", "--conf", profile.key],
                     root=profile.root,
                     quiet=True,
+                    tracked=False,
                 )
                 if not out.strip():
                     out = (
@@ -1709,7 +1779,6 @@ class CockpitApp:
         self._auto_status_job = None
         if (
             self.auto_status_var.get()
-            and not self.busy
             and not self.status_inflight
             and self._current_profile() is not None
         ):
@@ -1723,7 +1792,7 @@ class CockpitApp:
             )
 
     def _on_auto_status_toggle(self) -> None:
-        if self.auto_status_var.get() and not self.busy and not self.status_inflight:
+        if self.auto_status_var.get() and not self.status_inflight:
             self.refresh_status(quiet=True)
 
     # ------------------------------------------------------------ Aktionen
@@ -1737,14 +1806,47 @@ class CockpitApp:
     def _begin_action(self, state_text: str) -> None:
         self.busy = True
         self.cancel_event.clear()
+        self._busy_label = state_text
+        self._busy_started_at = time.monotonic()
         self.state_var.set(state_text)
+        self._schedule_busy_tick()
         self._update_buttons()
+        # Frühzeitige Statusabfrage, damit der Banner nach dem Pod-Start auf
+        # "Start läuft" wechselt, ohne bis zum nächsten Auto-Tick zu warten.
+        self.root.after(3000, lambda: self.refresh_status(quiet=True))
 
     def _end_action(self) -> None:
+        if self._busy_timer is not None:
+            try:
+                self.root.after_cancel(self._busy_timer)
+            except Exception:  # noqa: BLE001 - Timer kann schon gefeuert haben
+                pass
+            self._busy_timer = None
+        self._busy_label = ""
+        self._busy_started_at = None
         self.busy = False
         self.current_proc = None
         self.cancel_event.clear()
         self._update_buttons()
+
+    def _schedule_busy_tick(self) -> None:
+        if self._busy_timer is not None:
+            return
+        self._busy_timer = self.root.after(1000, self._update_busy_state)
+
+    def _update_busy_state(self) -> None:
+        self._busy_timer = None
+        if not self.busy or self._busy_started_at is None:
+            return
+        elapsed = time.monotonic() - self._busy_started_at
+        self.state_var.set(
+            format_busy_state(
+                self._busy_label,
+                elapsed,
+                long_running=elapsed >= 30,
+            )
+        )
+        self._busy_timer = self.root.after(1000, self._update_busy_state)
 
     def _other_active_profile_same_volume(self, profile: Profile) -> Profile | None:
         """Findet ein anderes aktives Profil (alle Projekte) auf demselben Volume."""
@@ -2265,7 +2367,8 @@ class CockpitApp:
         if not self.busy:
             return
         self.cancel_event.set()
-        self.state_var.set("Breche ab …")
+        self._busy_label = "Breche ab …"
+        self.state_var.set(self._busy_label)
         self._append_log(
             "!! Abbruch angefordert — laufendes Skript wird beendet. "
             "Ein bereits erstellter Pod kann weiterlaufen; danach Status prüfen."
@@ -2283,7 +2386,7 @@ class CockpitApp:
                 elif kind == "state":
                     self.state_var.set(event[1])
                 elif kind == "usage":
-                    self.usage_label.configure(text=format_usage_text(event[1]))
+                    self._render_usage(event[1])
                 elif kind == "status":
                     _, text, profile, pods, pods_error = event
                     if pods is not None:
@@ -2365,6 +2468,7 @@ class CockpitApp:
                 return
         self.cancel_event.set()
         self._usage_stop.set()
+        self._stop_wave()
         self._terminate_current()
         self.root.destroy()
 

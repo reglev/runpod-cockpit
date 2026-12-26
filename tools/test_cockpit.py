@@ -46,7 +46,9 @@ class CockpitConfigTests(unittest.TestCase):
             )
             (repo / "conf" / "vllm").mkdir(parents=True)
             (repo / "conf" / "vllm" / "config.env").write_text(
-                "POD_NAME=p-vllm\nVLLM_PORT=8000\n", encoding="utf-8"
+                "POD_NAME=p-vllm\nVLLM_PORT=8000\n"
+                'VLLM_OPENCODE_BASEURL="http://127.0.0.1:8180"\n',
+                encoding="utf-8",
             )
             (repo / "config.env").write_text(
                 "POD_NAME=p-ollama\nOLLAMA_PULL_MODELS=qwen3.8:27b\n", encoding="utf-8"
@@ -59,6 +61,7 @@ class CockpitConfigTests(unittest.TestCase):
         self.assertEqual(by_key["strata"].engine, "Strata")
         self.assertEqual(by_key["llama"].engine, "llama.cpp")
         self.assertEqual(by_key["vllm"].engine, "vLLM")
+        self.assertEqual(by_key["vllm"].opencode_url, "http://127.0.0.1:8180")
         self.assertEqual(by_key["config.env"].engine, "Ollama")
         self.assertEqual(cockpit.profile_label(by_key["strata"]), "strata  ·  Strata")
         self.assertIn("llama.cpp", cockpit.profile_label(by_key["llama"]))
@@ -173,6 +176,21 @@ class CockpitRetryTests(unittest.TestCase):
     def test_strata_setup_error_is_not_retryable(self) -> None:
         out = "FEHLER: Strata-Setup (Install/Download/Start) fehlgeschlagen\n"
         self.assertFalse(cockpit.should_retry_output(out))
+
+
+class CockpitBusyStatusTests(unittest.TestCase):
+    def test_format_elapsed(self) -> None:
+        self.assertEqual(cockpit.format_elapsed(0), "0:00")
+        self.assertEqual(cockpit.format_elapsed(75), "1:15")
+        self.assertEqual(cockpit.format_elapsed(-5), "0:00")
+
+    def test_format_busy_state_shows_elapsed_and_hint_when_long(self) -> None:
+        short = cockpit.format_busy_state("Starte x (vLLM) …", 12, long_running=False)
+        self.assertIn("läuft seit 0:12", short)
+        self.assertNotIn("Details im Log", short)
+        long = cockpit.format_busy_state("Starte x (vLLM) …", 125, long_running=True)
+        self.assertIn("läuft seit 2:05", long)
+        self.assertIn("läuft noch, Details im Log unten", long)
 
 
 class CockpitActivePodTests(unittest.TestCase):
@@ -357,6 +375,18 @@ class CockpitActivePodTests(unittest.TestCase):
         )
         self.assertEqual((state, action), ("orange", "volume"))
         self.assertIn("Volume voll", text)
+
+        starting = dict(no_tunnel)
+        starting["Pod-Bereitschaft"] = (
+            "STARTET — vLLM wird installiert (pip) · Log zuletzt vor 4s aktualisiert"
+        )
+        starting["Gesamtstatus"] = "NICHT BEREIT — Start läuft, Tunnel fehlt"
+        state, text, action, _ = cockpit.derive_cockpit_status(
+            pods, profiles, "qwen38-flash-next", starting
+        )
+        self.assertEqual((state, action), ("starting", None))
+        self.assertIn("Start läuft", text)
+        self.assertIn("vLLM wird installiert (pip)", text)
 
     def test_derive_status_mismatch_other_profile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
