@@ -304,7 +304,7 @@ impl App {
             Msg::Auto(v) => self.auto = v,
             Msg::Tick(now) => {
                 let speed = match self.design {
-                    Design::Aurora => 0.74,
+                    Design::Aurora => 1.,
                     Design::Darkmode if self.starting.is_some() => 4.8,
                     Design::Darkmode => 2.4,
                     Design::Papier => 0.,

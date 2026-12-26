@@ -103,8 +103,34 @@ impl Design {
     }
 }
 
+mod aurora;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Activity {
+    Idle,
+    Starting,
+    Ready,
+    Other,
+    Warning,
+    Error,
+}
+
+impl Activity {
+    pub fn color(self, design: Design) -> Color {
+        match self {
+            Self::Idle => MUTED,
+            Self::Starting if design == Design::Papier => color!(0x64d9ff),
+            Self::Other if design == Design::Papier => color!(0xd6acff),
+            Self::Starting | Self::Other => design.colors().secondary,
+            Self::Ready => GREEN,
+            Self::Warning => GOLD,
+            Self::Error => RED,
+        }
+    }
+}
+
 pub enum Art {
-    Banner(Design, f32, Color),
+    Banner(Design, f32, Activity),
     Metric(usize, Colors),
 }
 
@@ -122,44 +148,32 @@ impl<M> canvas::Program<M> for Art {
         let (w, h) = (bounds.width, bounds.height);
         let p = Point::new;
         match *self {
-            Self::Banner(Design::Papier, _, signal) => {
+            Self::Banner(Design::Aurora, phase, activity) => {
+                aurora::draw(&mut frame, phase, activity)
+            }
+            Self::Banner(Design::Papier, _, activity) => {
+                let signal = activity.color(Design::Papier);
                 for x in (4..w as usize).step_by(12) {
                     for y in [-12., 0., 12.] {
                         frame.fill(&Path::circle(p(x as f32, h / 2. + y), 1.7), signal);
                     }
                 }
             }
-            Self::Banner(d, phase, signal) => {
-                let c = d.colors();
-                let dark = d == Design::Darkmode;
-                let n = if dark { 10 } else { 16 };
+            Self::Banner(Design::Darkmode, phase, activity) => {
+                let signal = activity.color(Design::Darkmode);
+                let n = 10;
                 for i in (0..=n).rev() {
                     let t = i as f32 / n as f32;
-                    let mix = |a: f32, b: f32| a + (b - a) * t;
-                    let (a, b) = (c.accent, c.secondary);
-                    let ink = if dark {
-                        signal.scale_alpha(0.18 + 0.82 * (1. - t).powi(2))
-                    } else {
-                        Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), 0.85)
-                    };
-                    // Aurora folds in place like a curtain instead of travelling like a pulse.
-                    let fold = 1.15 * (phase + 1.6 * t).sin();
-                    let drift = 1.4 * (0.63 * phase - 2. * t).cos();
+                    let ink = signal.scale_alpha(0.18 + 0.82 * (1. - t).powi(2));
                     let path = Path::new(|line| {
                         for j in 0..=120 {
                             let x = j as f32 / 120.;
                             let env = (std::f32::consts::PI * x).sin();
-                            let y = if dark {
-                                0.5 + env
+                            let y = 0.5
+                                + env
                                     * 0.39
                                     * (0.68 * (15. * x - phase + t * 2.1).sin()
-                                        + 0.32 * (23. * x - 1.7 * phase - t * 1.6).sin())
-                            } else {
-                                0.5 + env
-                                    * env
-                                    * (0.32 * (10. * x + 2. * t + fold).sin()
-                                        + 0.14 * (5. * x - 4. * t + drift).cos())
-                            };
+                                        + 0.32 * (23. * x - 1.7 * phase - t * 1.6).sin());
                             let at = p(x * w, y * h);
                             if j == 0 {
                                 line.move_to(at)

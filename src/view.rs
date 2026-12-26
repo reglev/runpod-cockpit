@@ -99,28 +99,24 @@ impl App {
         let p = self.data.profile();
         let v = &self.data.volumes[p.volume];
         let idle = self.starting.is_none();
-        let (signal, message, action) = if !idle {
-            let starting = if self.design == Design::Papier {
-                color!(0x64d9ff)
-            } else {
-                c.secondary
-            };
-            (starting, "Pod wird gestartet …", None)
+        use design::Activity;
+        let (activity, message, action) = if !idle {
+            (Activity::Starting, "Pod wird gestartet …", None)
         } else if v.gb.is_none() {
             (
-                RED,
+                Activity::Error,
                 "Volume fehlt",
                 Some(("Volumes öffnen", Msg::Open(Dialog::List(List::Volumes)))),
             )
         } else if p.pod == Pod::Offline {
             (
-                GOLD,
+                Activity::Warning,
                 "Pod läuft, Tunnel fehlt",
                 Some(("Problem beheben", Msg::Fix)),
             )
         } else if p.pod == Pod::Running {
             (
-                GREEN,
+                Activity::Ready,
                 if matches!(p.engine, "ComfyUI" | "Ollama") {
                     "Pod und Server laufen"
                 } else {
@@ -130,22 +126,19 @@ impl App {
             )
         } else if let Some(i) = self.data.active_on_volume() {
             (
-                if self.design == Design::Papier {
-                    color!(0xd6acff)
-                } else {
-                    c.secondary
-                },
+                Activity::Other,
                 "Anderes Profil auf diesem Volume aktiv",
                 Some(("Zum aktiven Profil", Msg::Go(i))),
             )
         } else {
-            (MUTED, "Kein Pod aktiv", None)
+            (Activity::Idle, "Kein Pod aktiv", None)
         };
+        let signal = activity.color(self.design);
         let header = row![
             picture(self.icon.clone()).width(44).height(44),
             text("Runpod Cockpit").size(26),
             badge("DEMO", GOLD),
-            canvas(Art::Banner(self.design, self.phase, signal))
+            canvas(Art::Banner(self.design, self.phase, activity))
                 .width(Fill)
                 .height(58),
             btn("Pods", idle.then_some(Msg::Open(Dialog::List(List::Pods)))),
