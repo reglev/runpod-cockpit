@@ -558,7 +558,7 @@ impl App {
                     self.design.colors().accent,
                 )
             };
-            items = items.push(panel(
+            let card = panel(
                 self.design.colors(),
                 row![
                     checkbox(self.selected.contains(&i)).on_toggle(move |on| Msg::Toggle(i, on)),
@@ -569,7 +569,16 @@ impl App {
                 ]
                 .align_y(Center)
                 .spacing(14),
-            ));
+            );
+            items = if pods {
+                items.push(
+                    iced::widget::mouse_area(card)
+                        .interaction(iced::mouse::Interaction::Pointer)
+                        .on_double_click(Msg::Go(i)),
+                )
+            } else {
+                items.push(card)
+            };
         }
         let mut body = column![
             scrollable(items).height(275),
@@ -577,8 +586,16 @@ impl App {
                 btn("Alle auswählen", Some(Msg::All(true))),
                 btn("Auswahl aufheben", Some(Msg::All(false))),
                 gap(),
+                text(if pods {
+                    "Doppelklick öffnet das Pod-Profil"
+                } else {
+                    ""
+                })
+                .size(14)
+                .color(MUTED),
                 btn("Aktualisieren", Some(Msg::Refresh))
             ]
+            .align_y(Center)
             .spacing(8)
         ]
         .spacing(12);

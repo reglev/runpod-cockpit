@@ -273,7 +273,11 @@ impl App {
                     self.select(i)
                 }
             }
-            Msg::Go(i) => self.select(i),
+            Msg::Go(i) => {
+                self.dialog = None;
+                self.selected.clear();
+                self.select(i);
+            }
             Msg::Refresh => {
                 self.refresh();
                 self.note("Ansicht aktualisiert.");

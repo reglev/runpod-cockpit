@@ -7,6 +7,25 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
 }
 
 #[test]
+fn opening_a_pod_changes_group_without_starting_it() {
+    let mut app = App::new();
+    send(
+        &mut app,
+        [
+            Msg::Open(Dialog::List(List::Pods)),
+            Msg::All(true),
+            Msg::Go(3),
+        ],
+    );
+    assert!(app.dialog.is_none());
+    assert!(app.selected.is_empty());
+    assert_eq!(app.data.profile().group, GROUPS[1]);
+    assert_eq!(app.data.profile().name, "flux-studio");
+    assert_eq!(app.data.profile().pod, Pod::Stopped);
+    assert_eq!(app.data.profiles[0].pod, Pod::Running);
+}
+
+#[test]
 fn switch_requires_confirmation_and_remembers_group_selection() {
     let mut app = App::new();
     send(
