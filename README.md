@@ -86,6 +86,16 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   kopiert. Die Funktion steht für gestoppte GPU-Pods mit exklusiv nutzbaren
   Network Volumes ohne lokale Volume-Disk zur Verfügung. Sie wechselt weder das
   Rechenzentrum noch den GPU-Typ und löscht weder Pods noch Volumes.
+- **Ersatz-GPU / anderes Rechenzentrum:** Im Startdialog öffnet **Andere GPU
+  / anderes Rechenzentrum** die Auswahl. Gleiches Rechenzentrum verwendet das
+  bestehende Volume ohne Datenkopie. Für ein anderes Rechenzentrum wird ein
+  neues Network Volume angelegt und über die Runpod S3-API (separater S3-Key
+  im Vault) Datei für Datei kopiert, per Größe/ETag bzw. SHA-256 geprüft und
+  erst danach der Ersatz-Pod erstellt. Der Fortschritt erscheint am Pod, die
+  Übertragung ist abbrechbar. Bei Fehlern bleiben neue Volumes zur Prüfung
+  erhalten. Ein Standortwechsel ist nur in S3-fähigen Rechenzentren möglich
+  und erfordert Schreibzugriff. Es werden keine alten Pods oder Volumes
+  gelöscht.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet

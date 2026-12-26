@@ -92,15 +92,32 @@ impl Plan {
         }
     }
 
-    fn idempotency_key(&self) -> String {
-        let generation = self
+    pub fn with_volume(&self, location: &str, volume: &str) -> Option<Self> {
+        if location.is_empty() || !valid_id(volume) {
+            return None;
+        }
+        let mut plan = self.clone();
+        for mount in &mut plan.mounts {
+            mount.volume_id = volume.to_owned();
+        }
+        plan.location = location.to_owned();
+        Some(plan)
+    }
+
+    fn idempotency_key(&self, offer: &Offer, mounts: &[NetworkMount]) -> String {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in self
             .started_at
             .as_deref()
             .unwrap_or("initial")
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect::<String>();
-        format!("cockpit-move-{}-{generation}", self.source)
+            .bytes()
+            .chain(offer.id.bytes())
+            .chain(offer.location.id.bytes())
+            .chain(mounts.iter().flat_map(|m| m.volume_id.bytes()))
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        format!("cockpit-move-{}-{hash:016x}", self.source)
     }
 }
 
@@ -125,19 +142,26 @@ struct Source {
 }
 
 impl Source {
-    fn request(self, plan: &Plan) -> Result<Value, Error> {
+    fn request(self, plan: &Plan, offer: &Offer, mounts: &[NetworkMount]) -> Result<Value, Error> {
         if Plan::from_pod(&self.pod).as_ref() != Some(plan)
             || self.cluster.is_some()
             || self.stop_at.is_some()
+            || mounts.len() != plan.mounts.len()
+            || mounts
+                .iter()
+                .zip(&plan.mounts)
+                .any(|(dst, src)| dst.path != src.path || !valid_id(&dst.volume_id))
+            || offer.location.id.is_empty()
+            || offer.location.availability == Stock::None
         {
             return Err(Error::Conflict);
         }
         let mut body = json!({
             "name":format!("{}-migrated",plan.name),
             "image":self.image, "args":self.args,"disk":self.disk,"ports":self.ports,
-            "gpu":{"id":plan.gpu.id,"count":plan.gpu.count},
-            "cloud":plan.cloud.code(),"dataCenterIds":[plan.location],
-            "mounts":{"network":plan.mounts},
+            "gpu":{"id":offer.id,"count":offer.count},
+            "cloud":offer.cloud.code(),"dataCenterIds":[offer.location.id],
+            "mounts":{"network":mounts},
             "globalNetworking":self.global_networking["enabled"].as_bool().unwrap_or(false),
         });
         if let Some(registry) = self.registry {
@@ -173,17 +197,56 @@ impl Runpod {
         if let Some(reason) = plan.destination(&offers) {
             return Ok(reason);
         }
+        let offer = offers
+            .iter()
+            .find(|offer| plan.matches(offer))
+            .ok_or(Error::InvalidResponse)?;
+        self.create_replacement(plan, offer, &plan.mounts).await
+    }
+
+    /// Provision a replacement at a user-chosen GPU/site. `mounts` point at the
+    /// destination network volume(s) at the same paths as the source mounts.
+    pub async fn migrate_to(
+        &self,
+        plan: &Plan,
+        chosen: &Offer,
+        mounts: &[NetworkMount],
+    ) -> Result<Outcome, Failure> {
+        let offers = self.offers(plan.cloud, plan.gpu.count).await?;
+        let Some(offer) = offers.iter().find(|o| {
+            o.id == chosen.id
+                && o.cloud == chosen.cloud
+                && o.count == chosen.count
+                && o.location.id == chosen.location.id
+        }) else {
+            return Ok(Outcome::NoStock);
+        };
+        if offer.location.availability == Stock::None {
+            return Ok(Outcome::NoStock);
+        }
+        if offer.hourly > chosen.hourly + 0.00001 {
+            return Ok(Outcome::AboveLimit(offer.hourly));
+        }
+        self.create_replacement(plan, offer, mounts).await
+    }
+
+    async fn create_replacement(
+        &self,
+        plan: &Plan,
+        offer: &Offer,
+        mounts: &[NetworkMount],
+    ) -> Result<Outcome, Failure> {
         let pods = self.list::<Pod>("pods?includeClusterPods=true").await?;
         if !plan.exclusive(&pods) {
             return Err(Error::Conflict.into());
         }
         let source: Source = self.get(&format!("pods/{}", plan.source), None).await?;
-        let body = source.request(plan)?;
+        let body = source.request(plan, offer, mounts)?;
         let response = self
             .http
             .post(format!("{BASE}/pods"))
             .bearer_auth(self.key.expose())
-            .header("Idempotency-Key", plan.idempotency_key())
+            .header("Idempotency-Key", plan.idempotency_key(offer, mounts))
             .header("Content-Type", "application/json")
             .body(body.to_string())
             .send()
@@ -208,15 +271,19 @@ impl Runpod {
         let replacement: Pod = serde_json::from_slice(&bytes).map_err(|_| Error::UnknownOutcome)?;
         if replacement.id == plan.source
             || !valid_id(&replacement.id)
-            || replacement.gpu.as_ref() != Some(&plan.gpu)
+            || replacement.gpu.as_ref()
+                != Some(&Gpu {
+                    id: offer.id.clone(),
+                    count: offer.count,
+                })
             || replacement
                 .location
                 .as_ref()
-                .is_some_and(|location| location != &plan.location)
+                .is_some_and(|location| location != &offer.location.id)
             || !replacement
                 .mounts
                 .as_ref()
-                .is_some_and(|m| plan.mounts.iter().all(|v| m.network.contains(v)))
+                .is_some_and(|m| mounts.iter().all(|v| m.network.contains(v)))
         {
             return Err(Error::UnknownOutcome.into());
         }
@@ -228,6 +295,22 @@ impl Runpod {
 mod tests {
     use super::*;
     use crate::runpod::catalog::Location;
+
+    fn sample_offer(plan: &Plan) -> Offer {
+        Offer {
+            id: plan.gpu.id.clone(),
+            name: plan.gpu.id.clone(),
+            memory: 80,
+            count: plan.gpu.count,
+            cloud: plan.cloud,
+            hourly: plan.max_hourly,
+            location: Location {
+                id: plan.location.clone(),
+                name: plan.location.clone(),
+                availability: Stock::High,
+            },
+        }
+    }
 
     fn source() -> Source {
         serde_json::from_value(json!({
@@ -245,8 +328,9 @@ mod tests {
     fn request_reuses_all_mounts_and_only_writable_configuration() {
         let source = source();
         let plan = Plan::from_pod(&source.pod).unwrap();
+        let offer = sample_offer(&plan);
         assert!(!format!("{plan:?}").contains("fixture-value"));
-        let body = source.request(&plan).unwrap();
+        let body = source.request(&plan, &offer, &plan.mounts).unwrap();
         assert_eq!(
             body["mounts"]["network"][1],
             json!({"volumeId":"vol2","path":"/models"})
@@ -259,15 +343,45 @@ mod tests {
     }
 
     #[test]
+    fn cross_site_request_uses_new_gpu_and_replacement_volume_at_same_path() {
+        let src = source();
+        let plan = Plan::from_pod(&src.pod).unwrap();
+        let mut offer = sample_offer(&plan);
+        offer.id = "RTX 5090".into();
+        offer.location.id = "US-KS-2".into();
+        let mut mounts = plan.mounts.clone();
+        mounts[0].volume_id = "new-a".into();
+        mounts[1].volume_id = "new-b".into();
+        let body = src.request(&plan, &offer, &mounts).unwrap();
+        assert_eq!(body["gpu"]["id"], "RTX 5090");
+        assert_eq!(body["dataCenterIds"], json!(["US-KS-2"]));
+        assert_eq!(
+            body["mounts"]["network"][0],
+            json!({"volumeId":"new-a","path":"/workspace"})
+        );
+        assert_eq!(
+            body["mounts"]["network"][1],
+            json!({"volumeId":"new-b","path":"/models"})
+        );
+        let mut bad = mounts.clone();
+        bad[0].path = "/other".into();
+        assert_eq!(source().request(&plan, &offer, &bad), Err(Error::Conflict));
+    }
+
+    #[test]
     fn origin_must_still_be_stopped_and_not_have_local_storage() {
         let mut current = source();
         let plan = Plan::from_pod(&current.pod).unwrap();
+        let offer = sample_offer(&plan);
         let mut other = current.pod.clone();
         other.id = "other".into();
         other.status = "RUNNING".into();
         assert!(!plan.exclusive(&[other]));
         current.pod.status = "RUNNING".into();
-        assert_eq!(current.request(&plan), Err(Error::Conflict));
+        assert_eq!(
+            current.request(&plan, &offer, &plan.mounts),
+            Err(Error::Conflict)
+        );
         let mut local = source();
         local.pod.mounts = Some(
             serde_json::from_value(json!({"persistent":{"size":20,"path":"/workspace"}})).unwrap(),

@@ -5,7 +5,7 @@ use crate::view::{
 };
 use crate::{
     App, Msg,
-    design::{GOLD, MUTED},
+    design::{GOLD, GREEN, MUTED, RED},
     live::{Draft, Edit, Event, Form, ImageEvent},
 };
 use iced::{
@@ -33,6 +33,9 @@ impl std::fmt::Display for Mount {
 impl App {
     pub(super) fn live_editor<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
+        if self.live.transfers.picking {
+            return self.replacement_picker();
+        }
         if self.live.images.open
             && let Some(offer) = &form.offer
         {
@@ -128,9 +131,21 @@ impl App {
         } else {
             labels.confirm
         };
-        let submit = btn(title, form.confirmed().map(|_| Msg::Live(Event::Confirm)))
-            .style(if deletion { danger } else { primary })
-            .padding([11, 20]);
+        let needs_s3 = form
+            .replacement
+            .as_ref()
+            .is_some_and(|offer| offer.location.id != form.location)
+            && self.live.transfers.s3_secret.is_none();
+        let submit = btn(
+            title,
+            if needs_s3 {
+                None
+            } else {
+                form.confirmed().map(|_| Msg::Live(Event::Confirm))
+            },
+        )
+        .style(if deletion { danger } else { primary })
+        .padding([11, 20]);
         let mut actions = row![].align_y(Center).spacing(12);
         if form.editable() {
             actions = actions
@@ -138,6 +153,114 @@ impl App {
                 .push(btn(labels.back, Some(Msg::Live(Event::Back))));
         }
         actions.push(gap()).push(submit).into()
+    }
+
+    fn replacement_picker<'a>(&'a self) -> Ui<'a> {
+        let labels = self.language.labels();
+        let colors = self.design.colors();
+        let transfers = &self.live.transfers;
+        let plan = self
+            .accounts
+            .session
+            .as_ref()
+            .and_then(|s| s.snapshot.as_ref())
+            .and_then(|snap| {
+                self.live
+                    .editor
+                    .as_ref()
+                    .and_then(|form| match &form.draft {
+                        Draft::Pod(id, Action::Start) => snap
+                            .pods
+                            .as_ref()
+                            .ok()
+                            .and_then(|p| p.iter().find(|p| &p.id == id)),
+                        _ => None,
+                    })
+                    .and_then(|pod| runpod_cockpit::runpod::migration::Plan::available(pod, snap))
+            });
+        let mut rows = column![].spacing(8);
+        if self.live.busy {
+            rows = rows.push(text(labels.working).color(MUTED));
+        } else if let Some(offers) = &transfers.alternatives {
+            let Some(plan) = &plan else {
+                return text(labels.conflict).into();
+            };
+            let mut shown = 0;
+            for (index, offer) in offers.iter().enumerate() {
+                if offer.location.availability == runpod_cockpit::runpod::catalog::Stock::None {
+                    continue;
+                }
+                let cross = offer.location.id != plan.location;
+                let blocked = cross
+                    && (!runpod_cockpit::s3::s3_supported(&offer.location.id)
+                        || !runpod_cockpit::s3::s3_supported(&plan.location));
+                let note = if cross {
+                    if blocked {
+                        labels.s3_not_supported
+                    } else {
+                        labels.new_site
+                    }
+                } else {
+                    labels.same_site
+                };
+                shown += 1;
+                rows = rows.push(
+                    panel(
+                        colors,
+                        row![
+                            column![
+                                text(format!("{} × {}", offer.count, offer.name)).size(17),
+                                text(format!(
+                                    "{} · {} · ${:.2}/h",
+                                    if offer.location.id.is_empty() {
+                                        labels.unknown_dc
+                                    } else {
+                                        &offer.location.id
+                                    },
+                                    offer.cloud,
+                                    offer.hourly
+                                ))
+                                .color(MUTED)
+                                .size(14),
+                                text(note).color(if cross { GOLD } else { GREEN }).size(13)
+                            ]
+                            .width(Fill)
+                            .spacing(4),
+                            btn(
+                                labels.select_offer,
+                                (!blocked).then_some(Msg::Live(Event::PickOffer(index)))
+                            )
+                            .style(primary)
+                        ]
+                        .align_y(Center)
+                        .spacing(10),
+                    )
+                    .padding(10),
+                );
+            }
+            if shown == 0 {
+                rows = rows.push(text(labels.empty).color(MUTED));
+            }
+        }
+        panel(
+            colors,
+            column![
+                row![
+                    text(labels.other_gpu).size(21),
+                    gap(),
+                    btn(labels.back, Some(Msg::Live(Event::ClosePicker)))
+                ]
+                .align_y(Center)
+                .spacing(10),
+                text(labels.migration_hint).size(13).color(MUTED),
+                scrollable(rows).height(Fill)
+            ]
+            .spacing(12),
+        )
+        .padding(18)
+        .width(700)
+        .max_height(560)
+        .into()
     }
 
     fn edit_live<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
@@ -320,9 +443,8 @@ impl App {
                                 .push(text(labels.seconds));
                         }
                         body = body.push(options);
-                        if let Some(plan) =
-                            runpod_cockpit::runpod::migration::Plan::available(p, snapshot)
-                        {
+                        let plan = runpod_cockpit::runpod::migration::Plan::available(p, snapshot);
+                        if let Some(plan) = &plan {
                             body = body.push(
                                 checkbox(form.auto_migrate)
                                     .label(labels.auto_migrate)
@@ -352,6 +474,69 @@ impl App {
                             }
                         } else {
                             body = body.push(text(labels.no_migration).color(MUTED).size(14));
+                        }
+                        body = body.push(
+                            row![btn(labels.other_gpu, Some(Msg::Live(Event::Alternatives)))]
+                                .align_y(Center),
+                        );
+                        if let Some(offer) = &form.replacement {
+                            let cross = plan
+                                .as_ref()
+                                .is_some_and(|plan| offer.location.id != plan.location);
+                            body = body
+                                .push(
+                                    text(format!(
+                                        "{} × {} · {} · {} · ${:.2}/h · {}",
+                                        offer.count,
+                                        offer.name,
+                                        offer.cloud,
+                                        if offer.location.id.is_empty() {
+                                            labels.unknown_dc
+                                        } else {
+                                            &offer.location.id
+                                        },
+                                        offer.hourly,
+                                        if cross {
+                                            labels.new_site
+                                        } else {
+                                            labels.same_site
+                                        }
+                                    ))
+                                    .color(self.design.colors().accent),
+                                )
+                                .push(
+                                    row![btn(labels.back, Some(Msg::Live(Event::ClearOffer)))]
+                                        .align_y(Center),
+                                );
+                            if cross {
+                                if self.live.transfers.s3_unavailable {
+                                    body = body.push(text(labels.vault_unavailable).color(GOLD));
+                                } else if self.live.transfers.s3_secret.is_none() {
+                                    body = body
+                                        .push(text(labels.s3_key).size(14))
+                                        .push(text(labels.s3_help).size(14).color(MUTED))
+                                        .push(
+                                            row![
+                                                text_input("", &self.live.transfers.s3_input)
+                                                    .secure(true)
+                                                    .padding(9)
+                                                    .on_input(|v| Msg::Live(Event::S3Input(v)))
+                                                    .width(Fill),
+                                                btn(
+                                                    labels.save_key,
+                                                    Some(Msg::Live(Event::SaveS3))
+                                                )
+                                            ]
+                                            .spacing(8)
+                                            .align_y(Center),
+                                        );
+                                    if self.live.transfers.save_error {
+                                        body = body.push(text(labels.vault_unavailable).color(RED));
+                                    }
+                                } else {
+                                    body = body.push(text(labels.s3_help).size(14).color(MUTED));
+                                }
+                            }
                         }
                     }
                 }

@@ -18,6 +18,7 @@ impl App {
                     if self.live.busy {
                         return Task::none();
                     }
+                    self.live.transfers.cancel_all();
                     self.live = crate::live::Dashboard::default();
                 }
                 return self.accounts.update(event).map(Msg::Account);

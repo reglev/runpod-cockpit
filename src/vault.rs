@@ -150,6 +150,33 @@ fn remove_entry(path: &Path, credential: &keyring::Entry, id: &str) -> Result<Ve
     Ok(list)
 }
 
+// Additional credentials (for example Runpod S3 keys) live separately from
+// the account index so they never appear in a config file.
+pub async fn load_named(service: &'static str, id: String) -> Result<Secret, Error> {
+    tokio::task::spawn_blocking(move || {
+        if id.is_empty() {
+            return Err(Error::Index);
+        }
+        Ok(Secret::new(
+            keyring::Entry::new(service, &id)?.get_password()?,
+        ))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
+pub async fn save_named(service: &'static str, id: String, secret: Secret) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || {
+        if id.is_empty() {
+            return Err(Error::Index);
+        }
+        keyring::Entry::new(service, &id)?.set_password(secret.expose())?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

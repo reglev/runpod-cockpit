@@ -10,7 +10,7 @@ use super::{
 use crate::{
     App,
     accounts::{Error, Source},
-    design::{GOLD, GREEN, MUTED},
+    design::{GOLD, GREEN, MUTED, RED},
     live::{Notice, Tab},
     shortcuts::Shortcut,
 };
@@ -95,6 +95,32 @@ impl App {
                     ),
                     Notice::ShellError => (labels.shell_error.to_owned(), GOLD),
                     Notice::Copied => (labels.copied.to_owned(), GREEN),
+                    Notice::MissingS3 => (labels.missing_s3.to_owned(), GOLD),
+                    Notice::Relocated { pod, volumes } => (
+                        labels.relocated.replace("{pod}", pod).replace(
+                            "{volumes}",
+                            &if volumes.is_empty() {
+                                "—".into()
+                            } else {
+                                volumes.join(", ")
+                            },
+                        ),
+                        GREEN,
+                    ),
+                    Notice::RelocationFailed { reason, volumes } => (
+                        labels
+                            .relocation_failed
+                            .replace("{reason}", reason)
+                            .replace(
+                                "{volumes}",
+                                &if volumes.is_empty() {
+                                    "—".into()
+                                } else {
+                                    volumes.join(", ")
+                                },
+                            ),
+                        RED,
+                    ),
                 };
                 body = body.push(text(message).color(ink));
             }

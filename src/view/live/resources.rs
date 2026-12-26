@@ -19,6 +19,10 @@ use iced::{
 };
 use runpod_cockpit::runpod::{Snapshot, operations::Action, start::Failure};
 
+fn msg_cancel(id: &str) -> Msg {
+    Msg::Live(Event::CancelRelocation(id.to_owned()))
+}
+
 impl App {
     pub(super) fn live_pods<'a>(&'a self, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
@@ -102,6 +106,63 @@ impl App {
                     .spacing(11);
                     if let Some(status) = self.start_status(id) {
                         card = card.push(status);
+                    }
+                    if let Some(transfer) = self.live.transfers.active.get(id) {
+                        let stage = transfer.stage.lock().ok().map(|s| s.clone());
+                        let progress = transfer
+                            .progress
+                            .lock()
+                            .ok()
+                            .map(|p| p.clone())
+                            .unwrap_or_default();
+                        let stage_text = match stage {
+                            Some(crate::live::relocate::Stage::Preparing) => {
+                                labels.preparing.to_owned()
+                            }
+                            Some(crate::live::relocate::Stage::CreatingVolumes) => {
+                                labels.creating_volumes.to_owned()
+                            }
+                            Some(crate::live::relocate::Stage::Copying(name)) => {
+                                format!("{} · {name}", labels.copying)
+                            }
+                            Some(crate::live::relocate::Stage::CreatingPod) => {
+                                labels.creating_pod.to_owned()
+                            }
+                            Some(crate::live::relocate::Stage::Done { pod, .. }) => format!(
+                                "{}: {pod}",
+                                labels
+                                    .relocated
+                                    .split('{')
+                                    .next()
+                                    .unwrap_or(labels.relocation)
+                            ),
+                            Some(crate::live::relocate::Stage::Failed { reason, .. }) => reason,
+                            Some(crate::live::relocate::Stage::Cancelled) => {
+                                labels.cancelled.to_owned()
+                            }
+                            None => labels.preparing.to_owned(),
+                        };
+                        let mut detail = format!("{}: {stage_text}", labels.relocation);
+                        if progress.files_total > 0 {
+                            detail.push_str(&format!(
+                                " · {}: {}/{} · {:.1}/{:.1} MB",
+                                labels.files,
+                                progress.files_done,
+                                progress.files_total,
+                                progress.bytes_done as f64 / 1_048_576.0,
+                                progress.bytes_total as f64 / 1_048_576.0
+                            ));
+                            if progress.verifying {
+                                detail.push_str(" · ✓");
+                            }
+                            if !progress.current.is_empty() {
+                                detail.push_str(&format!(" · {}", progress.current));
+                            }
+                        }
+                        card = card.push(text(detail).color(self.design.colors().accent).size(14));
+                        card = card
+                            .push(row![btn(labels.cancel_transfer, Some(msg_cancel(id)))])
+                            .spacing(8);
                     }
                     if let Some((target, lines)) = &self.live.starts.logs
                         && target == id

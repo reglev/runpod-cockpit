@@ -175,11 +175,12 @@ impl App {
     }
 
     fn timer(&self) -> Subscription<Msg> {
-        let period = if self.design != Design::Paper {
+        let dashboard = self.accounts.screen == accounts::Screen::Dashboard;
+        let period = if dashboard && self.live.transfers.running() {
+            200
+        } else if self.design != Design::Paper {
             40
-        } else if self.accounts.screen == accounts::Screen::Dashboard
-            && (self.live.tab == live::Tab::Gpus || self.live.starts.pending())
-        {
+        } else if dashboard && (self.live.tab == live::Tab::Gpus || self.live.starts.pending()) {
             1000
         } else if self.accounts.screen != accounts::Screen::Demo {
             return Subscription::none();
