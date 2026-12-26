@@ -160,7 +160,10 @@ Dialoge haben Vorrang vor Tastenkürzeln.
 - **SSH:** Die Schaltfläche öffnet das Systemterminal mit OpenSSH über
   `ssh.runpod.io`. Alternativ den Befehl kopieren. Der Pod muss SSH mit einem
   registrierten öffentlichen Schlüssel unterstützen. Die Anmeldung verwendet
-  einen lokalen SSH-Schlüssel, nicht den Runpod-API-Key. Unter **Pods →
+  einen lokalen SSH-Schlüssel, nicht den Runpod-API-Key. Der angezeigte
+  Rückgabecode stammt vom SSH-Client; auch bei Code 0 kann der Proxy melden,
+  dass der Container nicht läuft. Nach Verbindungsende schließt **Enter**
+  oder **Strg+C** die Konsole. Unter **Pods →
   SSH-Schlüssel** stehen `~/.runpod/ssh/runpodctl-ssh-key` und der ältere
   `~/.runpod/ssh/RunPod-Key-Go` zur Auswahl, sofern vorhanden. **OpenSSH**
   verwendet die normale SSH-Konfiguration samt Agent. Die Auswahl gilt für

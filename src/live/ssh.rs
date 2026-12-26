@@ -114,8 +114,31 @@ pub(crate) fn run_console(user: &str, key: &str) {
     } else {
         eprintln!("SSH · {}", labels.invalid);
     }
-    eprintln!("{}", labels.close_console);
-    let _ = io::stdin().read_line(&mut String::new());
+    // Only intercept Ctrl+C in the helper after SSH has exited. Terminals
+    // otherwise report its default SIGINT termination as a cockpit crash.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let Ok(runtime) = runtime else {
+        eprintln!("{}", labels.close_console);
+        let _ = io::stdin().read_line(&mut String::new());
+        return;
+    };
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => (),
+            _ = async {
+                let (done, enter) = tokio::sync::oneshot::channel();
+                eprintln!("{}", labels.close_console);
+                std::thread::spawn(move || {
+                    let _ = io::stdin().read_line(&mut String::new());
+                    let _ = done.send(());
+                });
+                let _ = enter.await;
+            } => (),
+        }
+    });
 }
 
 #[cfg(target_os = "linux")]
