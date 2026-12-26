@@ -475,14 +475,14 @@ impl App {
                         } else {
                             body = body.push(text(labels.no_migration).color(MUTED).size(14));
                         }
-                        body = body.push(
-                            row![btn(labels.other_gpu, Some(Msg::Live(Event::Alternatives)))]
-                                .align_y(Center),
-                        );
-                        if let Some(offer) = &form.replacement {
-                            let cross = plan
-                                .as_ref()
-                                .is_some_and(|plan| offer.location.id != plan.location);
+                        if plan.is_some() {
+                            body = body.push(
+                                row![btn(labels.other_gpu, Some(Msg::Live(Event::Alternatives)))]
+                                    .align_y(Center),
+                            );
+                        }
+                        if let (Some(plan), Some(offer)) = (&plan, &form.replacement) {
+                            let cross = offer.location.id != plan.location;
                             body = body
                                 .push(
                                     text(format!(
