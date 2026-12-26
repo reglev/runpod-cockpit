@@ -99,6 +99,7 @@ impl App {
         let p = self.data.profile();
         let v = &self.data.volumes[p.volume];
         let idle = self.starting.is_none();
+        let target = self.data.active_navigation_target().filter(|_| idle);
         use design::Activity;
         let (activity, message, action) = if !idle {
             (Activity::Starting, "Pod wird gestartet …", None)
@@ -124,11 +125,15 @@ impl App {
                 },
                 None,
             )
-        } else if let Some(i) = self.data.active_on_volume() {
+        } else if let Some(i) = target {
             (
                 Activity::Other,
-                "Anderes Profil auf diesem Volume aktiv",
-                Some(("Zum aktiven Profil", Msg::Go(i))),
+                if self.data.profiles[i].volume == p.volume {
+                    "Anderes Profil auf diesem Volume aktiv"
+                } else {
+                    "Anderes Profil aktiv"
+                },
+                None,
             )
         } else {
             (Activity::Idle, "Kein Pod aktiv", None)
@@ -224,6 +229,9 @@ impl App {
         .spacing(10);
         if let Some((label, msg)) = action {
             status = status.push(btn(label, Some(msg)).style(primary));
+        }
+        if let Some(i) = target {
+            status = status.push(btn("Zum aktiven Profil", Some(Msg::Go(i))).style(primary));
         }
         let status = container(status)
             .padding([0, 12])

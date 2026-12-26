@@ -136,6 +136,18 @@ impl Demo {
             .iter()
             .position(|p| p.pod.active() && p.volume == self.profile().volume)
     }
+    pub fn active_navigation_target(&self) -> Option<usize> {
+        if self.profile().pod.active() {
+            return None;
+        }
+        self.active_on_volume()
+            .or_else(|| {
+                self.profiles
+                    .iter()
+                    .position(|p| p.pod.active() && p.group == self.profile().group)
+            })
+            .or_else(|| self.profiles.iter().position(|p| p.pod.active()))
+    }
     pub fn resize_cost(&self, i: usize, input: &str) -> Option<(u32, f64)> {
         let gb = input.parse::<u32>().ok()?;
         let old = self.volumes[i].gb?;

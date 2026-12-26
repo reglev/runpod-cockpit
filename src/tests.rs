@@ -7,6 +7,19 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
 }
 
 #[test]
+fn banner_can_navigate_across_groups_without_reusing_an_unrelated_pod() {
+    let mut app = App::new();
+    send(&mut app, [Msg::Group(GROUPS[1])]);
+    let target = app.data.active_navigation_target().unwrap();
+    assert_eq!(target, 0);
+    assert_eq!(app.data.active_on_volume(), None);
+    send(&mut app, [Msg::Go(target)]);
+    assert_eq!(app.data.profile().name, "qwen-32b");
+    assert_eq!(app.data.active_navigation_target(), None);
+    assert_eq!(app.data.profiles[3].pod, Pod::Stopped);
+}
+
+#[test]
 fn opening_a_pod_changes_group_without_starting_it() {
     let mut app = App::new();
     send(
