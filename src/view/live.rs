@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     App, Msg,
-    accounts::{Error, Event},
+    accounts::{Error, Event, Source},
     design::{GOLD, GREEN, MUTED},
 };
 use iced::{
@@ -29,10 +29,10 @@ impl App {
                     text(&session.account.name).size(21).width(Fill),
                     badge(labels.read_only, GREEN),
                     badge(
-                        if session.temporary {
-                            labels.temporary
-                        } else {
-                            labels.vault
+                        match session.source {
+                            Source::Temporary => labels.temporary,
+                            Source::Vault => labels.vault,
+                            Source::Runpodctl => "runpodctl",
                         },
                         MUTED
                     ),

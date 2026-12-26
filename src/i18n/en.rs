@@ -1,6 +1,8 @@
 use super::Labels;
 
 pub(super) static LABELS: Labels = Labels {
+    config_unreadable: "Could not read ~/.runpod/config.toml.",
+    config_invalid: "Invalid config.toml or missing API key (apikey).",
     theme: "Theme",
     dark: "Dark mode",
     paper: "Paper",

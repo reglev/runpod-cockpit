@@ -9,6 +9,16 @@ die Oberfläche nativ mit Tiny Skia. Das Logo ist eingebettet.
 
 ### Runpod-Konto verbinden
 
+**Mit bestehender runpodctl-Konfiguration:** Ist `~/.runpod/config.toml`
+vorhanden, erscheint im Startfenster eine Karte **runpodctl → Verbinden**.
+Erst beim Klick liest das Cockpit den Schlüssel (`apikey`, `apiKey` oder
+`api_key` auf oberster Ebene) für diese Sitzung. Es ändert die Datei nicht
+und speichert keine Kopie im Vault. Nach einer Schlüsseländerung einfach
+trennen und neu verbinden. Die Verbindung nutzt immer die offizielle
+Runpod-API v2, unabhängig vom `apiurl`-Eintrag der CLI.
+
+**Mit manueller Eingabe:**
+
 1. Im Startfenster einen lokalen Kontonamen wählen (optional, Standard: E-Mail).
 2. Unter [Runpod Credentials](https://console.runpod.io/user/credentials) einen
    API-Key mit Leserechten erstellen, einfügen und **Verbindung prüfen** wählen.

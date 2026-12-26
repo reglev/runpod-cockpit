@@ -68,7 +68,10 @@ fn unavailable_keyring_allows_temporary_access_and_disconnect_clears_session() {
         ],
     );
     assert_eq!(app.accounts.screen, Screen::Dashboard);
-    assert!(app.accounts.session.as_ref().unwrap().temporary);
+    assert_eq!(
+        app.accounts.session.as_ref().unwrap().source,
+        accounts::Source::Temporary
+    );
     assert!(app.accounts.form.key.expose().is_empty());
     send(&mut app, [Msg::Account(Event::Disconnect)]);
     assert_eq!(app.accounts.screen, Screen::Setup);

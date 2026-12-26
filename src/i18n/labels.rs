@@ -1,5 +1,7 @@
 //! All locales must supply the same fields at compile time.
 pub struct Labels {
+    pub config_unreadable: &'static str,
+    pub config_invalid: &'static str,
     pub theme: &'static str,
     pub dark: &'static str,
     pub paper: &'static str,

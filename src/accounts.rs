@@ -3,6 +3,7 @@
 use iced::Task;
 use runpod_cockpit::{
     runpod::{self, Identity, Runpod, Snapshot},
+    runpodctl,
     vault::{self, Account, Secret},
 };
 use std::sync::Arc;
@@ -16,10 +17,18 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Error {
+    Config(runpodctl::Error),
     Api(runpod::Error),
     Vault(vault::Error),
     Browser,
     Mismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Temporary,
+    Vault,
+    Runpodctl,
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +41,7 @@ pub enum Event {
     Save,
     Temporary,
     Connect(Account),
+    ConnectConfig,
     Remove(Account),
     ConfirmRemoval,
     CancelRemoval,
@@ -39,7 +49,7 @@ pub enum Event {
     Disconnect,
     Demo,
     Checked(Result<Identity, Error>),
-    Connected(Result<(Account, Secret), Error>),
+    Connected(Result<(Account, Secret, Source), Error>),
     Saved(Result<Vec<Account>, vault::Error>),
     Removed(Result<Vec<Account>, vault::Error>),
     Loaded(Arc<Snapshot>),
@@ -55,7 +65,7 @@ pub struct Form {
 
 pub struct Session {
     pub account: Account,
-    pub temporary: bool,
+    pub source: Source,
     client: Runpod,
     pub snapshot: Option<Arc<Snapshot>>,
 }
@@ -63,6 +73,7 @@ pub struct Session {
 pub struct Accounts {
     pub screen: Screen,
     pub saved: Vec<Account>,
+    pub config_available: bool,
     pub form: Form,
     pub session: Option<Session>,
     pub removal: Option<Account>,
@@ -77,6 +88,7 @@ impl Accounts {
             screen: Screen::Setup,
             error: saved.as_ref().err().copied().map(Error::Vault),
             saved: saved.unwrap_or_default(),
+            config_available: runpodctl::available(),
             form: Form::default(),
             session: None,
             removal: None,
@@ -100,7 +112,7 @@ impl Accounts {
         })
     }
 
-    fn enter(&mut self, account: Account, key: Secret, temporary: bool) -> Task<Event> {
+    fn enter(&mut self, account: Account, key: Secret, source: Source) -> Task<Event> {
         let client = match Runpod::new(key) {
             Ok(client) => client,
             Err(error) => {
@@ -111,7 +123,7 @@ impl Accounts {
         self.form = Form::default();
         self.session = Some(Session {
             account,
-            temporary,
+            source,
             client,
             snapshot: None,
         });
@@ -182,7 +194,7 @@ impl Accounts {
                 };
                 self.form.revealed = false;
                 if matches!(event, Event::Temporary) {
-                    return self.enter(account, self.form.key.clone(), true);
+                    return self.enter(account, self.form.key.clone(), Source::Temporary);
                 }
                 self.busy = true;
                 return Task::perform(vault::save(account, self.form.key.clone()), Event::Saved);
@@ -190,7 +202,7 @@ impl Accounts {
             Event::Saved(Ok(list)) => {
                 self.saved = list;
                 if let Some(account) = self.verified_account() {
-                    return self.enter(account, self.form.key.clone(), false);
+                    return self.enter(account, self.form.key.clone(), Source::Vault);
                 }
             }
             Event::Connect(account) => {
@@ -198,7 +210,14 @@ impl Accounts {
                 self.busy = true;
                 return Task::perform(connect(account), Event::Connected);
             }
-            Event::Connected(Ok((account, key))) => return self.enter(account, key, false),
+            Event::ConnectConfig => {
+                self.form = Form::default();
+                self.busy = true;
+                return Task::perform(connect_config(), Event::Connected);
+            }
+            Event::Connected(Ok((account, key, source))) => {
+                return self.enter(account, key, source);
+            }
             Event::Connected(Err(error)) | Event::Checked(Err(error)) => self.error = Some(error),
             Event::Remove(account) => {
                 self.form.revealed = false;
@@ -222,6 +241,7 @@ impl Accounts {
                 }
             }
             Event::Disconnect | Event::Demo => {
+                self.config_available = runpodctl::available();
                 self.session = None;
                 self.form = Form::default();
                 self.removal = None;
@@ -244,7 +264,17 @@ async fn check(key: Secret) -> Result<Identity, Error> {
         .map_err(Error::Api)
 }
 
-async fn connect(account: Account) -> Result<(Account, Secret), Error> {
+async fn connect_config() -> Result<(Account, Secret, Source), Error> {
+    let key = runpodctl::load().await.map_err(Error::Config)?;
+    let user = check(key.clone()).await?;
+    let account = Account {
+        id: user.id,
+        name: user.email,
+    };
+    Ok((account, key, Source::Runpodctl))
+}
+
+async fn connect(account: Account) -> Result<(Account, Secret, Source), Error> {
     let key = vault::load(account.id.clone())
         .await
         .map_err(Error::Vault)?;
@@ -252,5 +282,5 @@ async fn connect(account: Account) -> Result<(Account, Secret), Error> {
     if user.id != account.id {
         return Err(Error::Mismatch);
     }
-    Ok((account, key))
+    Ok((account, key, Source::Vault))
 }

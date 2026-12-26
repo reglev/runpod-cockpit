@@ -78,6 +78,30 @@ impl App {
                 .padding(24),
             );
         } else {
+            if accounts.config_available {
+                body = body.push(
+                    panel(
+                        c,
+                        row![
+                            column![
+                                text("runpodctl").size(19),
+                                text("~/.runpod/config.toml").size(14).color(MUTED)
+                            ]
+                            .spacing(4),
+                            gap(),
+                            badge(labels.temporary, MUTED),
+                            btn(
+                                labels.connect,
+                                idle.then_some(Msg::Account(Event::ConnectConfig))
+                            )
+                            .style(primary)
+                        ]
+                        .spacing(12)
+                        .align_y(Center),
+                    )
+                    .padding(18),
+                );
+            }
             if !accounts.saved.is_empty() {
                 let mut saved = column![text(labels.saved_accounts).size(19)].spacing(10);
                 for account in &accounts.saved {
@@ -216,6 +240,8 @@ impl App {
     pub(super) fn account_error(&self, error: Error) -> &'static str {
         let labels = self.language.labels();
         match error {
+            Error::Config(runpod_cockpit::runpodctl::Error::Unreadable) => labels.config_unreadable,
+            Error::Config(runpod_cockpit::runpodctl::Error::Invalid) => labels.config_invalid,
             Error::Api(runpod::Error::Authentication) => labels.auth_error,
             Error::Api(runpod::Error::Forbidden) => labels.forbidden,
             Error::Api(runpod::Error::RateLimited) => labels.limited,
