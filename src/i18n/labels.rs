@@ -224,4 +224,5 @@ pub struct Labels {
     pub missing_s3: &'static str,
     pub s3_not_supported: &'static str,
     pub connecting_account: &'static str,
+    pub endpoint_error: &'static str,
 }

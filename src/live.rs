@@ -55,6 +55,7 @@ pub enum Event {
     ClosePicker,
     ClearOffer,
     CancelRelocation(String),
+    OpenEndpoint(String, u16),
     RelocateFinished(String, Result<(String, Vec<String>), (String, Vec<String>)>),
 }
 
@@ -72,6 +73,7 @@ pub enum Notice {
         reason: String,
         volumes: Vec<String>,
     },
+    EndpointError,
 }
 
 #[derive(Default)]
@@ -366,6 +368,24 @@ impl App {
                     .accounts
                     .update(accounts::Event::Refresh)
                     .map(Msg::Account);
+            }
+            Event::OpenEndpoint(id, port) => {
+                let Some(url) = snapshot
+                    .pods
+                    .as_ref()
+                    .ok()
+                    .and_then(|pods| {
+                        pods.iter().find(|p| {
+                            p.id == id && p.status == "RUNNING" && p.http_ports().contains(&port)
+                        })
+                    })
+                    .and_then(|_| runpod_cockpit::runpod::proxy_endpoint(&id, port))
+                else {
+                    return Task::none();
+                };
+                if open::that_detached(&url).is_err() {
+                    live.notice = Some(Notice::EndpointError);
+                }
             }
             Event::Identity(identity) => live.identities.selected = identity,
             Event::Shell(ref id) | Event::Copy(ref id) => {

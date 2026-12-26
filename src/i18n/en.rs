@@ -225,4 +225,5 @@ pub(super) static LABELS: Labels = Labels {
     missing_s3: "Save a Runpod S3 API key before copying data to another datacenter.",
     s3_not_supported: "S3 API is not available in this datacenter.",
     connecting_account: "Connecting to saved account …",
+    endpoint_error: "Could not open the HTTPS endpoint in the browser.",
 };

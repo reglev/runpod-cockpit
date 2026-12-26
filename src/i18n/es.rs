@@ -225,4 +225,5 @@ pub(super) static LABELS: Labels = Labels {
     missing_s3: "Guarda una clave de API S3 de Runpod antes de copiar datos a otro centro.",
     s3_not_supported: "La API S3 no está disponible en este centro.",
     connecting_account: "Conectando con la cuenta guardada …",
+    endpoint_error: "No se pudo abrir el extremo HTTPS en el navegador.",
 };

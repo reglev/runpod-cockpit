@@ -34,6 +34,13 @@ pub(super) fn btn(label: &str, msg: Option<Msg>) -> button::Button<'_, Msg> {
         .style(secondary)
 }
 
+pub(super) fn btn_owned(label: String, msg: Option<Msg>) -> button::Button<'static, Msg> {
+    button(text(label).size(15))
+        .padding([8, 13])
+        .on_press_maybe(msg)
+        .style(secondary)
+}
+
 pub(super) fn shortcut_button<'a>(
     label: &'a str,
     hint: String,

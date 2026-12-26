@@ -96,6 +96,7 @@ impl App {
                     Notice::ShellError => (labels.shell_error.to_owned(), GOLD),
                     Notice::Copied => (labels.copied.to_owned(), GREEN),
                     Notice::MissingS3 => (labels.missing_s3.to_owned(), GOLD),
+                    Notice::EndpointError => (labels.endpoint_error.to_owned(), GOLD),
                     Notice::Relocated { pod, volumes } => (
                         labels.relocated.replace("{pod}", pod).replace(
                             "{volumes}",

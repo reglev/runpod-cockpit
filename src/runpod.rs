@@ -33,6 +33,8 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pod {
+    #[serde(default)]
+    pub ports: Vec<String>,
     pub cloud: Option<String>,
     #[serde(rename = "startedAt")]
     pub started_at: Option<String>,
@@ -72,6 +74,26 @@ pub fn valid_proxy_user(user: &str) -> bool {
 }
 
 impl Pod {
+    /// Internal HTTP ports exposed through the Runpod HTTPS proxy.
+    pub fn http_ports(&self) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for entry in &self.ports {
+            let Some((port, protocol)) = entry.split_once('/') else {
+                continue;
+            };
+            if !protocol.eq_ignore_ascii_case("http") {
+                continue;
+            }
+            let Ok(port) = port.parse::<u16>() else {
+                continue;
+            };
+            if port > 0 && !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+        ports
+    }
+
     pub fn proxy_user(&self) -> Option<&str> {
         let endpoint = self.ssh.as_ref()?.proxy.as_ref()?;
         (self.status == "RUNNING"
@@ -258,5 +280,31 @@ mod tests {
         let page:Page<Pod>=serde_json::from_str(r#"{"pods":[{"id":"1","name":"CPU","cost":0.2,"dataCenterId":null,"status":"EXITED","env":{"TOKEN":"private-test-value"}}],"pagination":{"hasNextPage":true,"nextCursor":"opaque"}}"#).unwrap();
         assert_eq!(page.pagination.next_cursor.as_deref(), Some("opaque"));
         assert!(!format!("{:?}", page.items).contains("private-test-value"));
+    }
+}
+
+/// Build the documented Runpod HTTPS proxy URL for a validated pod ID and port.
+pub fn proxy_endpoint(pod_id: &str, port: u16) -> Option<String> {
+    let valid_id = !pod_id.is_empty()
+        && pod_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    (valid_id && port > 0).then(|| format!("https://{pod_id}-{port}.proxy.runpod.net"))
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn http_ports_ignore_non_http_and_malformed_entries() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({"id":"abc-1","name":"test","cost":0.0,"status":"RUNNING","ports":["11434/http","22/tcp","8080/HTTP","bad","0/http","11434/http"]})).unwrap();
+        assert_eq!(pod.http_ports(), vec![11434, 8080]);
+        assert_eq!(
+            proxy_endpoint("abc-1", 11434).as_deref(),
+            Some("https://abc-1-11434.proxy.runpod.net")
+        );
+        assert!(proxy_endpoint("../evil", 80).is_none());
+        assert!(proxy_endpoint("abc", 0).is_none());
     }
 }

@@ -1,7 +1,7 @@
 //! Actions are offered by resource ID and by the current API capability list.
 use crate::view::{
     Ui,
-    components::{badge, btn, danger, gap, panel, primary},
+    components::{badge, btn, btn_owned, danger, gap, panel, primary},
 };
 use crate::{
     App, Msg,
@@ -104,6 +104,24 @@ impl App {
                             .padding([5, 9])
                     ]
                     .spacing(11);
+                    if running {
+                        let ports = pod.http_ports();
+                        if !ports.is_empty() {
+                            let mut links = row![text("HTTPS").size(14).color(MUTED)]
+                                .spacing(8)
+                                .align_y(Center);
+                            for port in ports {
+                                links = links.push(
+                                    btn_owned(
+                                        format!(":{port} ↗"),
+                                        Some(Msg::Live(Event::OpenEndpoint(id.clone(), port))),
+                                    )
+                                    .padding([5, 10]),
+                                );
+                            }
+                            card = card.push(links);
+                        }
+                    }
                     if let Some(status) = self.start_status(id) {
                         card = card.push(status);
                     }
