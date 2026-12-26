@@ -1,0 +1,256 @@
+//! Account setup is separate from the demo. A checked key can either be saved
+//! to the OS vault or used once until the user disconnects.
+use iced::Task;
+use runpod_cockpit::{
+    runpod::{self, Identity, Runpod, Snapshot},
+    vault::{self, Account, Secret},
+};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Screen {
+    Setup,
+    Dashboard,
+    Demo,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Error {
+    Api(runpod::Error),
+    Vault(vault::Error),
+    Browser,
+    Mismatch,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Name(String),
+    Key(Secret),
+    Reveal,
+    Credentials,
+    Check,
+    Save,
+    Temporary,
+    Connect(Account),
+    Remove(Account),
+    ConfirmRemoval,
+    CancelRemoval,
+    Refresh,
+    Disconnect,
+    Demo,
+    Checked(Result<Identity, Error>),
+    Connected(Result<(Account, Secret), Error>),
+    Saved(Result<Vec<Account>, vault::Error>),
+    Removed(Result<Vec<Account>, vault::Error>),
+    Loaded(Arc<Snapshot>),
+}
+
+#[derive(Default)]
+pub struct Form {
+    pub name: String,
+    pub key: Secret,
+    pub revealed: bool,
+    pub verified: Option<Identity>,
+}
+
+pub struct Session {
+    pub account: Account,
+    pub temporary: bool,
+    client: Runpod,
+    pub snapshot: Option<Arc<Snapshot>>,
+}
+
+pub struct Accounts {
+    pub screen: Screen,
+    pub saved: Vec<Account>,
+    pub form: Form,
+    pub session: Option<Session>,
+    pub removal: Option<Account>,
+    pub busy: bool,
+    pub error: Option<Error>,
+}
+
+impl Accounts {
+    pub fn new() -> Self {
+        let saved = vault::accounts();
+        Self {
+            screen: Screen::Setup,
+            error: saved.as_ref().err().copied().map(Error::Vault),
+            saved: saved.unwrap_or_default(),
+            form: Form::default(),
+            session: None,
+            removal: None,
+            busy: false,
+        }
+    }
+
+    pub fn verified_account(&self) -> Option<Account> {
+        let identity = self.form.verified.as_ref()?;
+        let name = self.form.name.trim();
+        if name.is_empty()
+            || name.chars().count() > 48
+            || name.chars().any(char::is_control)
+            || name.contains(self.form.key.expose())
+        {
+            return None;
+        }
+        Some(Account {
+            id: identity.id.clone(),
+            name: name.to_owned(),
+        })
+    }
+
+    fn enter(&mut self, account: Account, key: Secret, temporary: bool) -> Task<Event> {
+        let client = match Runpod::new(key) {
+            Ok(client) => client,
+            Err(error) => {
+                self.error = Some(Error::Api(error));
+                return Task::none();
+            }
+        };
+        self.form = Form::default();
+        self.session = Some(Session {
+            account,
+            temporary,
+            client,
+            snapshot: None,
+        });
+        self.screen = Screen::Dashboard;
+        self.refresh()
+    }
+
+    fn refresh(&mut self) -> Task<Event> {
+        let Some(session) = &self.session else {
+            return Task::none();
+        };
+        let client = session.client.clone();
+        self.busy = true;
+        Task::perform(
+            async move { Arc::new(client.snapshot().await) },
+            Event::Loaded,
+        )
+    }
+
+    pub fn update(&mut self, event: Event) -> Task<Event> {
+        // One outstanding task at a time. Input cannot change between checking a
+        // key and receiving the identity associated with that exact key.
+        let response = matches!(
+            event,
+            Event::Checked(_)
+                | Event::Connected(_)
+                | Event::Saved(_)
+                | Event::Removed(_)
+                | Event::Loaded(_)
+        );
+        if self.busy != response {
+            return Task::none();
+        }
+        self.busy = false;
+        self.error = None;
+        match event {
+            Event::Name(value) => self.form.name = value,
+            Event::Key(value) => {
+                self.form.key = value;
+                self.form.verified = None;
+            }
+            Event::Reveal => self.form.revealed = !self.form.revealed,
+            Event::Credentials => {
+                if open::that_detached("https://console.runpod.io/user/credentials").is_err() {
+                    self.error = Some(Error::Browser);
+                }
+            }
+            Event::Check => {
+                self.form.revealed = false;
+                self.form.verified = None;
+                let key = self.form.key.clone();
+                self.busy = true;
+                return Task::perform(async move { check(key).await }, Event::Checked);
+            }
+            Event::Checked(Ok(identity)) => {
+                if self.form.name.trim().is_empty() {
+                    self.form.name = self
+                        .saved
+                        .iter()
+                        .find(|a| a.id == identity.id)
+                        .map_or_else(|| identity.email.clone(), |a| a.name.clone());
+                }
+                self.form.verified = Some(identity);
+            }
+            Event::Save | Event::Temporary => {
+                let Some(account) = self.verified_account() else {
+                    return Task::none();
+                };
+                self.form.revealed = false;
+                if matches!(event, Event::Temporary) {
+                    return self.enter(account, self.form.key.clone(), true);
+                }
+                self.busy = true;
+                return Task::perform(vault::save(account, self.form.key.clone()), Event::Saved);
+            }
+            Event::Saved(Ok(list)) => {
+                self.saved = list;
+                if let Some(account) = self.verified_account() {
+                    return self.enter(account, self.form.key.clone(), false);
+                }
+            }
+            Event::Connect(account) => {
+                self.form = Form::default();
+                self.busy = true;
+                return Task::perform(connect(account), Event::Connected);
+            }
+            Event::Connected(Ok((account, key))) => return self.enter(account, key, false),
+            Event::Connected(Err(error)) | Event::Checked(Err(error)) => self.error = Some(error),
+            Event::Remove(account) => {
+                self.form.revealed = false;
+                self.removal = Some(account);
+            }
+            Event::CancelRemoval => self.removal = None,
+            Event::ConfirmRemoval => {
+                if let Some(account) = self.removal.take() {
+                    self.busy = true;
+                    return Task::perform(vault::remove(account.id), Event::Removed);
+                }
+            }
+            Event::Removed(Ok(list)) => self.saved = list,
+            Event::Removed(Err(error)) | Event::Saved(Err(error)) => {
+                self.error = Some(Error::Vault(error))
+            }
+            Event::Refresh => return self.refresh(),
+            Event::Loaded(snapshot) => {
+                if let Some(session) = &mut self.session {
+                    session.snapshot = Some(snapshot);
+                }
+            }
+            Event::Disconnect | Event::Demo => {
+                self.session = None;
+                self.form = Form::default();
+                self.removal = None;
+                self.screen = if matches!(event, Event::Demo) {
+                    Screen::Demo
+                } else {
+                    Screen::Setup
+                };
+            }
+        }
+        Task::none()
+    }
+}
+
+async fn check(key: Secret) -> Result<Identity, Error> {
+    Runpod::new(key)
+        .map_err(Error::Api)?
+        .identity()
+        .await
+        .map_err(Error::Api)
+}
+
+async fn connect(account: Account) -> Result<(Account, Secret), Error> {
+    let key = vault::load(account.id.clone())
+        .await
+        .map_err(Error::Vault)?;
+    let user = check(key.clone()).await?;
+    if user.id != account.id {
+        return Err(Error::Mismatch);
+    }
+    Ok((account, key))
+}

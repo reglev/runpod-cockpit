@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! Application state. `view` renders it and `update` processes incoming messages.
+mod accounts;
 mod demo;
 mod design;
 mod i18n;
@@ -32,7 +33,7 @@ fn logo() -> image::RgbaImage {
 fn main() -> iced::Result {
     let img = logo();
     iced::application(App::new, App::update, App::view)
-        .title("Runpod Cockpit · Demo")
+        .title("Runpod Cockpit")
         .window(window::Settings {
             size: Size::new(1180., 820.),
             min_size: Some(Size::new(860., 640.)),
@@ -69,6 +70,7 @@ enum Dialog {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    Account(accounts::Event),
     Theme(Design),
     Language(Language),
     Group(&'static str),
@@ -96,6 +98,7 @@ enum Msg {
 }
 struct App {
     // Main window and data source
+    accounts: accounts::Accounts,
     language: Language,
     design: Design,
     icon: Handle,
@@ -124,6 +127,7 @@ impl App {
         let img = logo();
         let now = Instant::now();
         let mut app = Self {
+            accounts: accounts::Accounts::new(),
             language: Language::load(),
             design: Design::load(),
             icon: Handle::from_rgba(img.width(), img.height(), img.into_raw()),
@@ -151,6 +155,8 @@ impl App {
     fn subscription(&self) -> Subscription<Msg> {
         let period = if self.design != Design::Paper {
             40
+        } else if self.accounts.screen != accounts::Screen::Demo {
+            return Subscription::none();
         } else if self.starting.is_some() {
             200
         } else if self.auto {

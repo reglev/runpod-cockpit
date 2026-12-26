@@ -1,17 +1,41 @@
 # Runpod Cockpit
 
-## Native Rust-UI – interaktive Demo
+## Native Rust-UI – Konten und Demo
 
 Auf `feature/rust-port`: mit aktuellem stabilem Rust `cargo run --locked`
 starten. Für ein optimiertes Binary `cargo build --release --locked` verwenden
 (`target/release/runpod-cockpit`, unter Windows mit `.exe`). iced zeichnet
 die Oberfläche nativ mit Tiny Skia. Das Logo ist eingebettet.
 
-Die Demo arbeitet mit lokalen Beispieldaten. Aktionen ändern nur den
+### Runpod-Konto verbinden
+
+1. Im Startfenster einen lokalen Kontonamen wählen (optional, Standard: E-Mail).
+2. Unter [Runpod Credentials](https://console.runpod.io/user/credentials) einen
+   API-Key mit Leserechten erstellen, einfügen und **Verbindung prüfen** wählen.
+3. **Nur für diese Sitzung** oder **Speichern und verbinden** wählen.
+
+Die Kontoprüfung liest `GET /v2/account`. Die Live-Ansicht liest Guthaben,
+Pods und Network Volumes über `/v2/billing/balance`, `/v2/pods` und
+`/v2/network-volumes` auf `https://api.runpod.io`. Fehlende Leserechte werden
+je Bereich angezeigt. Die angezeigte Stundenrate summiert die Compute-Preise
+laufender Pods und schließt Speicher und andere Dienste aus. **Trennen**
+beendet die Sitzung und führt zurück zur Kontenauswahl.
+
+Pro Runpod-Konto kann ein Schlüssel im System hinterlegt und nach erneuter
+Prüfung ersetzt werden. Unter Linux wird ein entsperrter Secret Service
+benötigt, unter macOS die Keychain und unter Windows der Credential Manager.
+Ohne verfügbaren Schlüsselspeicher funktioniert der Sitzungsmodus. In der
+Datei `runpod-cockpit/accounts.json` im Konfigurationsordner stehen nur
+Konto-ID und Anzeigename. **Lokal entfernen** löscht den gespeicherten Zugang
+auf diesem Gerät. Widerrufen lässt sich ein Key in der Runpod-Konsole.
+
+### Demo ohne Konto
+
+**Demo öffnen** arbeitet mit lokalen Beispieldaten. Aktionen ändern nur den
 Speicherzustand bis zum nächsten Start. Rechts oben lassen sich Design und
 Sprache (**English**, **Deutsch**, **Español**) unabhängig auswählen. Beide
 Einstellungen bleiben nach dem Neustart erhalten. Voreinstellung ist Deutsch.
-Es werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
+Im Demomodus werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
 Zum Ausprobieren: `llama-local` für den Profilwechsel, `ComfyUI Profile`
 für Start/Abbruch, `Pods → qwen-32b → Neustart` für die Tunnelreparatur.
 Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --locked`.
@@ -24,6 +48,9 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | Aufgabe | Einstieg |
 | --- | --- |
 | Fenstergröße, Startwerte und Nachrichten (`Msg`) | [main.rs](src/main.rs) |
+| Kontoeinrichtung und Live-Übersicht | [view/accounts.rs](src/view/accounts.rs), [view/live.rs](src/view/live.rs) |
+| Sitzungen und Kontowechsel | [accounts.rs](src/accounts.rs) |
+| UI-unabhängige Dienste für Vault und REST v2 | [vault.rs](src/vault.rs), [runpod.rs](src/runpod.rs) |
 | Kopfzeile, Metriken, Profilauswahl und Konsolen | [view.rs](src/view.rs) |
 | Statusmeldung, Farbe und passende Aktion | [view/status.rs](src/view/status.rs) |
 | Pod- und Volume-Listen, Doppelklick, Mehrfachauswahl | [view/resources.rs](src/view/resources.rs) |

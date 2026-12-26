@@ -1,4 +1,80 @@
 use super::*;
+use accounts::{Event, Screen};
+use runpod_cockpit::{
+    runpod::{Error as ApiError, Identity, Snapshot},
+    vault::{Error as VaultError, Secret},
+};
+
+// Feed the account state machine synthetic responses. Dropping the returned
+// Tasks in `send` ensures no network or native keychain call is executed.
+fn verified_app() -> App {
+    let mut app = App::new();
+    app.accounts.saved.clear();
+    let key = Msg::Account(Event::Key(Secret::new("test-credential".into())));
+    assert!(!format!("{key:?}").contains("test-credential"));
+    send(
+        &mut app,
+        [
+            key,
+            Msg::Account(Event::Check),
+            Msg::Account(Event::Checked(Ok(Identity {
+                id: "test-user".into(),
+                email: "test@example.invalid".into(),
+            }))),
+        ],
+    );
+    app
+}
+
+#[test]
+fn changing_the_key_invalidates_the_previous_connection_check() {
+    let mut app = verified_app();
+    assert!(app.accounts.verified_account().is_some());
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Key(Secret::new("different".into()))),
+            Msg::Account(Event::Save),
+        ],
+    );
+    assert!(app.accounts.verified_account().is_none());
+    assert!(!app.accounts.busy);
+    send(&mut app, [Msg::Account(Event::Demo)]);
+    assert_eq!(app.accounts.screen, Screen::Demo);
+    assert!(app.accounts.form.key.expose().is_empty());
+}
+
+#[test]
+fn unavailable_keyring_allows_temporary_access_and_disconnect_clears_session() {
+    let mut app = verified_app();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Save),
+            Msg::Account(Event::Saved(Err(VaultError::Unavailable))),
+        ],
+    );
+    assert_eq!(app.accounts.screen, Screen::Setup);
+    assert!(app.accounts.saved.is_empty());
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(std::sync::Arc::new(Snapshot {
+                pods: Ok(vec![]),
+                volumes: Err(ApiError::Forbidden),
+                balance: Ok(10.),
+            }))),
+        ],
+    );
+    assert_eq!(app.accounts.screen, Screen::Dashboard);
+    assert!(app.accounts.session.as_ref().unwrap().temporary);
+    assert!(app.accounts.form.key.expose().is_empty());
+    send(&mut app, [Msg::Account(Event::Disconnect)]);
+    assert_eq!(app.accounts.screen, Screen::Setup);
+    assert!(app.accounts.session.is_none());
+    assert!(app.accounts.saved.is_empty());
+}
 
 fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
     for msg in messages {
@@ -129,6 +205,7 @@ fn switch_requires_confirmation_and_remembers_group_selection() {
 #[test]
 fn cancelled_start_cannot_complete_on_later_tick() {
     let mut app = App::new();
+    send(&mut app, [Msg::Account(accounts::Event::Demo)]);
     send(
         &mut app,
         [Msg::Group(GROUPS[1]), Msg::Start, Msg::Group(GROUPS[0])],

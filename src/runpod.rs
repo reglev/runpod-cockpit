@@ -1,0 +1,171 @@
+//! Read-only Runpod REST v2 client. Only deserialize fields we display; in
+//! particular, pod environment variables must never enter the UI or logs.
+use crate::vault::Secret;
+use reqwest::{Client, StatusCode, redirect::Policy};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::time::Duration;
+
+const BASE: &str = "https://api.runpod.io/v2";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Error {
+    Authentication,
+    Forbidden,
+    RateLimited,
+    Network,
+    InvalidResponse,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Identity {
+    pub id: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Pod {
+    pub name: String,
+    pub id: String,
+    pub status: String,
+    pub gpu: Option<Gpu>,
+    pub cost: f64,
+    #[serde(rename = "dataCenterId")]
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Gpu {
+    pub id: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Volume {
+    pub name: String,
+    pub id: String,
+    pub size: u64,
+    #[serde(rename = "dataCenter")]
+    pub location: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub pods: Result<Vec<Pod>, Error>,
+    pub volumes: Result<Vec<Volume>, Error>,
+    pub balance: Result<f64, Error>,
+}
+
+#[derive(Deserialize)]
+struct Balance {
+    #[serde(rename = "balanceAmount")]
+    amount: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pagination {
+    next_cursor: Option<String>,
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    #[serde(rename = "pods", alias = "networkVolumes")]
+    items: Vec<T>,
+    pagination: Pagination,
+}
+
+#[derive(Clone)]
+pub struct Runpod {
+    http: Client,
+    key: Secret,
+}
+
+impl Runpod {
+    pub fn new(key: Secret) -> Result<Self, Error> {
+        if key.expose().is_empty() || !key.expose().bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Authentication);
+        }
+        let http = Client::builder()
+            .https_only(true)
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| Error::Network)?;
+        Ok(Self { http, key })
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str, cursor: Option<&str>) -> Result<T, Error> {
+        let mut request = self
+            .http
+            .get(format!("{BASE}/{path}"))
+            .bearer_auth(self.key.expose());
+        if let Some(value) = cursor {
+            request = request.query(&[("cursor", value)]);
+        }
+        let response = request.send().await.map_err(|_| Error::Network)?;
+        match response.status() {
+            StatusCode::OK => (),
+            StatusCode::UNAUTHORIZED => return Err(Error::Authentication),
+            StatusCode::FORBIDDEN => return Err(Error::Forbidden),
+            StatusCode::TOO_MANY_REQUESTS => return Err(Error::RateLimited),
+            _ => return Err(Error::Network),
+        }
+        let bytes = response.bytes().await.map_err(|_| Error::Network)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+    }
+
+    pub async fn identity(&self) -> Result<Identity, Error> {
+        let user: Identity = self.get("account", None).await?;
+        if user.id.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(user)
+    }
+
+    async fn list<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, Error> {
+        let mut items = Vec::new();
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page: Page<T> = self.get(path, cursor.as_deref()).await?;
+            items.extend(page.items);
+            if !page.pagination.has_next_page {
+                return Ok(items);
+            }
+            let next = page
+                .pagination
+                .next_cursor
+                .filter(|v| !v.is_empty())
+                .ok_or(Error::InvalidResponse)?;
+            if !seen.insert(next.clone()) {
+                return Err(Error::InvalidResponse);
+            }
+            cursor = Some(next);
+        }
+    }
+
+    pub async fn snapshot(&self) -> Snapshot {
+        let (pods, volumes, balance) = tokio::join!(
+            self.list("pods"),
+            self.list("network-volumes"),
+            self.get::<Balance>("billing/balance", None)
+        );
+        Snapshot {
+            pods,
+            volumes,
+            balance: balance.map(|b| b.amount),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pod_pages_discard_unrelated_private_fields() {
+        let page:Page<Pod>=serde_json::from_str(r#"{"pods":[{"id":"1","name":"CPU","cost":0.2,"dataCenterId":null,"status":"EXITED","env":{"TOKEN":"private-test-value"}}],"pagination":{"hasNextPage":true,"nextCursor":"opaque"}}"#).unwrap();
+        assert_eq!(page.pagination.next_cursor.as_deref(), Some("opaque"));
+        assert!(!format!("{:?}", page.items).contains("private-test-value"));
+    }
+}

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 impl App {
     pub(super) fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Account(event) => return self.accounts.update(event).map(Msg::Account),
             Msg::Theme(d) => {
                 self.design = d;
                 if let Err(e) = d.save() {
@@ -171,6 +172,9 @@ impl App {
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.phase += elapsed.min(0.12) * speed;
         self.last_frame = now;
+        if self.accounts.screen != crate::accounts::Screen::Demo {
+            return;
+        }
         if self
             .starting
             .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(3))

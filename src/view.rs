@@ -1,11 +1,14 @@
 //! Main window. `view` assembles the visible sections from top to bottom.
+mod accounts;
 mod components;
 mod dialogs;
+mod live;
 mod resources;
 mod status;
 
 use crate::{
     App, Console, Design, Dialog, GROUPS, Language, List, Msg, Op, Pod,
+    accounts::{Event, Screen},
     design::{self, Art, GOLD, INK, MUTED, RED},
 };
 use components::{badge, btn, danger, gap, open, panel, primary};
@@ -23,6 +26,11 @@ type Ui<'a> = Element<'a, Msg>;
 
 impl App {
     pub fn view(&self) -> Ui<'_> {
+        match self.accounts.screen {
+            Screen::Setup => return self.account_setup(),
+            Screen::Dashboard => return self.live_dashboard(),
+            Screen::Demo => (),
+        }
         let banner = self.banner();
         let body = column![
             self.header(banner.activity),
@@ -52,7 +60,7 @@ impl App {
         let idle = self.starting.is_none();
         let header = row![
             picture(self.icon.clone()).width(44).height(44),
-            text("Runpod Cockpit").size(26),
+            text("Runpod Cockpit").size(22),
             badge("DEMO", GOLD),
             canvas(Art::Banner(self.design, self.phase, activity))
                 .width(Fill)
@@ -62,6 +70,20 @@ impl App {
                 labels.volumes,
                 idle.then_some(Msg::Open(Dialog::List(List::Volumes)))
             ),
+            btn(
+                labels.accounts,
+                idle.then_some(Msg::Account(Event::Disconnect))
+            ),
+            self.preferences()
+        ]
+        .align_y(Center)
+        .spacing(7);
+        header.into()
+    }
+
+    fn preferences(&self) -> Ui<'_> {
+        let labels = self.language.labels();
+        row![
             iced::widget::tooltip(
                 pick_list(
                     Design::ALL.map(|d| labels.theme_choice(d)),
@@ -75,8 +97,8 @@ impl App {
             pick_list(Language::ALL, Some(self.language), Msg::Language).padding(8)
         ]
         .align_y(Center)
-        .spacing(9);
-        header.into()
+        .spacing(9)
+        .into()
     }
 
     fn metrics(&self) -> Ui<'_> {
