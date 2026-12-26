@@ -100,7 +100,12 @@ impl App {
         let v = &self.data.volumes[p.volume];
         let idle = self.starting.is_none();
         let (signal, message, action) = if !idle {
-            (c.secondary, "Pod wird gestartet …", None)
+            let starting = if self.design == Design::Papier {
+                color!(0x64d9ff)
+            } else {
+                c.secondary
+            };
+            (starting, "Pod wird gestartet …", None)
         } else if v.gb.is_none() {
             (
                 RED,
@@ -125,7 +130,11 @@ impl App {
             )
         } else if let Some(i) = self.data.active_on_volume() {
             (
-                c.secondary,
+                if self.design == Design::Papier {
+                    color!(0xd6acff)
+                } else {
+                    c.secondary
+                },
                 "Anderes Profil auf diesem Volume aktiv",
                 Some(("Zum aktiven Profil", Msg::Go(i))),
             )

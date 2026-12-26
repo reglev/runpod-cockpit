@@ -122,13 +122,10 @@ impl<M> canvas::Program<M> for Art {
         let (w, h) = (bounds.width, bounds.height);
         let p = Point::new;
         match *self {
-            Self::Banner(Design::Papier, _, _) => {
+            Self::Banner(Design::Papier, _, signal) => {
                 for x in (4..w as usize).step_by(12) {
                     for y in [-12., 0., 12.] {
-                        frame.fill(
-                            &Path::circle(p(x as f32, h / 2. + y), 1.3),
-                            Design::Papier.colors().accent,
-                        );
+                        frame.fill(&Path::circle(p(x as f32, h / 2. + y), 1.7), signal);
                     }
                 }
             }
@@ -145,6 +142,9 @@ impl<M> canvas::Program<M> for Art {
                     } else {
                         Color::from_rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), 0.85)
                     };
+                    // Aurora folds in place like a curtain instead of travelling like a pulse.
+                    let fold = 1.15 * (phase + 1.6 * t).sin();
+                    let drift = 1.4 * (0.63 * phase - 2. * t).cos();
                     let path = Path::new(|line| {
                         for j in 0..=120 {
                             let x = j as f32 / 120.;
@@ -155,10 +155,10 @@ impl<M> canvas::Program<M> for Art {
                                     * (0.68 * (15. * x - phase + t * 2.1).sin()
                                         + 0.32 * (23. * x - 1.7 * phase - t * 1.6).sin())
                             } else {
-                                0.54 + env
+                                0.5 + env
                                     * env
-                                    * (0.34 * (10. * x + 2. * t).sin()
-                                        + 0.14 * (5. * x - 4. * t).cos())
+                                    * (0.32 * (10. * x + 2. * t + fold).sin()
+                                        + 0.14 * (5. * x - 4. * t + drift).cos())
                             };
                             let at = p(x * w, y * h);
                             if j == 0 {

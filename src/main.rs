@@ -111,7 +111,7 @@ struct App {
     auto: bool,
     last_check: Instant,
     starting: Option<Instant>,
-    epoch: Instant,
+    last_frame: Instant,
     phase: f32,
     copied: bool,
 }
@@ -135,7 +135,7 @@ impl App {
             auto: true,
             last_check: now,
             starting: None,
-            epoch: now,
+            last_frame: now,
             phase: 0.,
             copied: false,
         };
@@ -143,7 +143,7 @@ impl App {
         app
     }
     fn subscription(&self) -> Subscription<Msg> {
-        let period = if self.design == Design::Darkmode {
+        let period = if self.design != Design::Papier {
             40
         } else if self.starting.is_some() {
             200
@@ -299,8 +299,15 @@ impl App {
             Msg::Delay(v) => self.delay = v,
             Msg::Auto(v) => self.auto = v,
             Msg::Tick(now) => {
-                self.phase = now.duration_since(self.epoch).as_secs_f32()
-                    * if self.starting.is_some() { 4.8 } else { 2.4 };
+                let speed = match self.design {
+                    Design::Aurora => 0.74,
+                    Design::Darkmode if self.starting.is_some() => 4.8,
+                    Design::Darkmode => 2.4,
+                    Design::Papier => 0.,
+                };
+                let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+                self.phase += elapsed.min(0.12) * speed;
+                self.last_frame = now;
                 if self
                     .starting
                     .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(3))
