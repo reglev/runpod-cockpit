@@ -80,6 +80,7 @@ enum Dialog {
 }
 #[derive(Clone, Debug)]
 enum Msg {
+    Boot,
     PodStart(live::starts::Message),
     Shortcut(shortcuts::Shortcut),
     Live(live::Event),
@@ -112,6 +113,7 @@ enum Msg {
 struct App {
     live: live::Dashboard,
     // Main window and data source
+    boot_pending: bool,
     accounts: accounts::Accounts,
     language: Language,
     design: Design,
@@ -142,6 +144,7 @@ impl App {
         let now = Instant::now();
         let mut app = Self {
             live: live::Dashboard::default(),
+            boot_pending: true,
             accounts: accounts::Accounts::new(),
             language: Language::load(),
             design: Design::load(),
@@ -171,6 +174,11 @@ impl App {
         Subscription::batch([
             self.timer(),
             iced::keyboard::listen().filter_map(shortcuts::Shortcut::pressed),
+            if self.boot_pending {
+                time::every(Duration::from_millis(40)).map(|_| Msg::Boot)
+            } else {
+                Subscription::none()
+            },
         ])
     }
 

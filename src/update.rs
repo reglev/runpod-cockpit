@@ -6,6 +6,14 @@ use std::time::{Duration, Instant};
 impl App {
     pub(super) fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Boot => {
+                if self.boot_pending {
+                    self.boot_pending = false;
+                    if self.accounts.screen == crate::accounts::Screen::Setup {
+                        return self.accounts.auto_connect().map(Msg::Account);
+                    }
+                }
+            }
             Msg::Shortcut(shortcut) => {
                 if let Some(action) = shortcut.action(self) {
                     return self.update(action);

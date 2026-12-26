@@ -1,5 +1,6 @@
 //! Account setup is separate from the demo. A checked key can either be saved
 //! to the OS vault or used once until the user disconnects.
+use crate::settings;
 use iced::Task;
 use runpod_cockpit::{
     runpod::{self, Identity, Runpod, Snapshot},
@@ -22,6 +23,28 @@ pub enum Error {
     Vault(vault::Error),
     Browser,
     Mismatch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum AutoTarget {
+    Config,
+    Account(Account),
+}
+
+fn auto_target(preference: &str, saved: &[Account], config: bool) -> Option<AutoTarget> {
+    if preference == "runpodctl" && config {
+        return Some(AutoTarget::Config);
+    }
+    if let Some(id) = preference.strip_prefix("account:")
+        && let Some(account) = saved.iter().find(|a| a.id == id)
+    {
+        return Some(AutoTarget::Account(account.clone()));
+    }
+    if config {
+        Some(AutoTarget::Config)
+    } else {
+        saved.first().cloned().map(AutoTarget::Account)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,7 +135,38 @@ impl Accounts {
         })
     }
 
+    /// Called once after startup. Never runs after a manual disconnect or in
+    /// the demo, so switching connections stays under user control.
+    pub fn auto_connect(&mut self) -> Task<Event> {
+        if self.busy || self.session.is_some() || self.screen != Screen::Setup {
+            return Task::none();
+        }
+        let preference = settings::read("connection");
+        match auto_target(&preference, &self.saved, runpodctl::available()) {
+            Some(AutoTarget::Config) => {
+                self.form = Form::default();
+                self.busy = true;
+                Task::perform(connect_config(), Event::Connected)
+            }
+            Some(AutoTarget::Account(account)) => {
+                self.form = Form::default();
+                self.busy = true;
+                Task::perform(connect(account), Event::Connected)
+            }
+            None => Task::none(),
+        }
+    }
+
     fn enter(&mut self, account: Account, key: Secret, source: Source) -> Task<Event> {
+        match source {
+            Source::Runpodctl => {
+                let _ = settings::write("connection", "runpodctl");
+            }
+            Source::Vault => {
+                let _ = settings::write("connection", &format!("account:{}", account.id));
+            }
+            Source::Temporary => {}
+        }
         let client = match Runpod::new(key) {
             Ok(client) => client,
             Err(error) => {
@@ -283,4 +337,40 @@ async fn connect(account: Account) -> Result<(Account, Secret, Source), Error> {
         return Err(Error::Mismatch);
     }
     Ok((account, key, Source::Vault))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_uses_saved_preference_then_falls_back() {
+        let a = Account {
+            id: "one".into(),
+            name: "One".into(),
+        };
+        let b = Account {
+            id: "two".into(),
+            name: "Two".into(),
+        };
+        let saved = [a.clone(), b.clone()];
+        assert_eq!(
+            auto_target("account:two", &saved, true),
+            Some(AutoTarget::Account(b.clone()))
+        );
+        assert_eq!(
+            auto_target("runpodctl", &saved, true),
+            Some(AutoTarget::Config)
+        );
+        assert_eq!(
+            auto_target("runpodctl", &saved, false),
+            Some(AutoTarget::Account(a.clone()))
+        );
+        assert_eq!(
+            auto_target("account:gone", &saved, true),
+            Some(AutoTarget::Config)
+        );
+        assert_eq!(auto_target("", &saved, false), Some(AutoTarget::Account(a)));
+        assert_eq!(auto_target("", &[], false), None);
+    }
 }

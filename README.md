@@ -17,6 +17,14 @@ und speichert keine Kopie im Vault. Nach einer Schlüsseländerung einfach
 trennen und neu verbinden. Die Verbindung nutzt immer die offizielle
 Runpod-API v2, unabhängig vom `apiurl`-Eintrag der CLI.
 
+Nach einem erfolgreichen Verbinden merkt sich das Cockpit die zuletzt
+verwendete Verbindung (gespeichertes Konto oder `runpodctl`) und verbindet
+sich beim nächsten Start automatisch. Schlägt das fehl, erscheint die
+Kontenauswahl mit der Fehlermeldung. **Trennen** beendet nur die aktuelle
+Sitzung; die zuletzt verwendete Verbindung bleibt gespeichert, bis eine andere
+Verbindung erfolgreich hergestellt wurde. Der Sitzungsmodus wird nicht
+gespeichert.
+
 **Mit manueller Eingabe:**
 
 1. Im Startfenster einen lokalen Kontonamen wählen (optional, Standard: E-Mail).

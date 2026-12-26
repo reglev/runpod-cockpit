@@ -561,3 +561,60 @@ fn volumes_only_grow_and_delete_after_second_confirmation() {
     assert_eq!(app.data.volumes[1].gb, None);
     assert!(app.data.volumes[0].gb.is_some());
 }
+
+#[test]
+fn replacement_picker_opens_and_loads_alternatives() {
+    use live::{Event as Live, Tab};
+    use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
+    use std::sync::Arc;
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let pod: runpod_cockpit::runpod::Pod = serde_json::from_value(serde_json::json!({
+        "id":"source","name":"work","cost":0.8,"gpu":{"id":"gpu","count":1},
+        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"EXITED","actions":["start","terminate"],
+        "mounts":{"network":[{"volumeId":"vol1","path":"/workspace"}]}
+    }))
+    .unwrap();
+    let volumes = serde_json::from_str(
+        r#"[{"id":"vol1","name":"models","type":"STANDARD","size":10,"dataCenter":"EU-CZ-1"}]"#,
+    )
+    .unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![pod]),
+                volumes: Ok(volumes),
+                balance: Ok(1.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Pods)),
+        ],
+    );
+    click(&mut app, labels.start);
+    click(&mut app, labels.other_gpu);
+    assert!(app.live.transfers.picking, "picker should open");
+    assert!(app.live.busy, "catalog request should be pending");
+    let offer = Offer {
+        id: "gpu".into(),
+        name: "GPU".into(),
+        memory: 24,
+        count: 1,
+        cloud: Cloud::Secure,
+        hourly: 0.8,
+        location: Location {
+            id: "EU-CZ-1".into(),
+            name: "EU-CZ-1".into(),
+            availability: Stock::High,
+        },
+    };
+    send(
+        &mut app,
+        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
+            offer,
+        ]))))],
+    );
+    assert!(app.live.transfers.alternatives.is_some());
+    assert!(!app.live.busy);
+}
