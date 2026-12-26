@@ -202,6 +202,36 @@ impl Change {
 }
 
 impl Runpod {
+    /// A successful unqueued create returns the full pod. Use it immediately:
+    /// the list endpoint can lag behind a newly allocated pod.
+    pub async fn deploy(
+        &self,
+        change: &Change,
+        snapshot: &Snapshot,
+    ) -> Result<Pod, super::start::Failure> {
+        if !matches!(change, Change::Deploy { .. }) {
+            return Err(Error::Conflict.into());
+        }
+        let response = self.send_change(change, snapshot).await?;
+        let status = response.status();
+        if status.is_server_error()
+            || status == reqwest::StatusCode::ACCEPTED
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        {
+            return Err(Error::UnknownOutcome.into());
+        }
+        let bytes = response.bytes().await.map_err(|_| Error::UnknownOutcome)?;
+        if matches!(status.as_u16(), 400 | 409 | 422) {
+            return Err(super::start::refusal(status, &bytes, self.key.expose()));
+        }
+        check_status(status)?;
+        let pod: Pod = serde_json::from_slice(&bytes).map_err(|_| Error::UnknownOutcome)?;
+        if !valid_id(&pod.id) {
+            return Err(Error::UnknownOutcome.into());
+        }
+        Ok(pod)
+    }
+
     pub(super) async fn send_change(
         &self,
         change: &Change,

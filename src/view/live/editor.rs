@@ -79,19 +79,59 @@ impl App {
         } else {
             self.edit_live(form, snapshot)
         };
-        let card = column![
+        let pending = matches!(form.draft, Draft::Deploy(_))
+            && form.review.is_some()
+            && (self.live.busy || self.accounts.busy);
+        let mut card = column![
             row![
                 text(title).size(22),
                 gap(),
-                btn(labels.cancel, Some(Msg::Live(Event::Cancel)))
+                btn(
+                    labels.cancel,
+                    (!pending).then_some(Msg::Live(Event::Cancel))
+                )
             ]
             .align_y(Center),
             text(account).size(15).color(colors.accent),
-            container(scrollable(contents)).max_height(370),
-            rule::horizontal(1),
-            self.editor_actions(form, snapshot)
+            container(scrollable(contents)).max_height(if form.deploy_error.is_some() {
+                235
+            } else {
+                370
+            }),
+            rule::horizontal(1)
         ]
         .spacing(13);
+        if pending {
+            card = card.push(
+                text(if self.live.busy {
+                    labels.deploy_pending
+                } else {
+                    labels.working
+                })
+                .color(colors.accent)
+                .size(17),
+            );
+        } else {
+            if let Some(error) = &form.deploy_error {
+                use runpod_cockpit::runpod::start::Failure;
+                let detail = match error {
+                    Failure::Api(error) => self
+                        .account_error(crate::accounts::Error::Api(*error))
+                        .to_owned(),
+                    Failure::Refused { message, capacity } => format!(
+                        "{}\n{message}",
+                        if *capacity {
+                            labels.no_capacity
+                        } else {
+                            labels.rejected
+                        }
+                    ),
+                };
+                card = card
+                    .push(container(scrollable(text(detail).size(15).color(RED))).max_height(120));
+            }
+            card = card.push(self.editor_actions(form, snapshot));
+        }
         panel(colors, card).padding(22).width(620).into()
     }
 

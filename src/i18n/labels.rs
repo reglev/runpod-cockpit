@@ -166,6 +166,7 @@ pub struct Labels {
     pub review_pod: &'static str,
     pub pod_requirements: &'static str,
     pub create_now: &'static str,
+    pub deploy_pending: &'static str,
     pub back: &'static str,
     pub need_name: &'static str,
     pub need_image: &'static str,

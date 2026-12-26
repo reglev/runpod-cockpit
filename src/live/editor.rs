@@ -32,6 +32,7 @@ pub enum Edit {
 }
 
 pub struct Form {
+    pub deploy_error: Option<runpod_cockpit::runpod::start::Failure>,
     pub draft: Draft,
     pub name: String,
     pub image: String,
@@ -61,6 +62,7 @@ impl Form {
         centers: &[Center],
     ) -> Option<Self> {
         let mut form = Self {
+            deploy_error: None,
             draft,
             name: String::new(),
             image: String::new(),
@@ -239,6 +241,7 @@ impl Form {
 
     pub fn back(&mut self) {
         if self.editable() {
+            self.deploy_error = None;
             self.review = None;
             self.review_requested = false;
         }

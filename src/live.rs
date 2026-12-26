@@ -44,6 +44,7 @@ pub enum Event {
     Back,
     Confirm,
     Finished(Result<Option<String>, Error>),
+    Deployed(Result<Arc<runpod_cockpit::runpod::Pod>, runpod_cockpit::runpod::start::Failure>),
     Shell(String),
     Identity(ssh::Identity),
     Copy(String),
@@ -191,6 +192,46 @@ impl App {
             return Task::none();
         };
         let live = &mut self.live;
+        if let Event::Deployed(result) = event {
+            use runpod_cockpit::runpod::start::Failure;
+            let Some(form) = live
+                .editor
+                .as_mut()
+                .filter(|form| live.busy && matches!(form.review, Some(Change::Deploy { .. })))
+            else {
+                return Task::none();
+            };
+            live.busy = false;
+            match result {
+                Ok(pod) => {
+                    live.editor = None;
+                    live.tab = Tab::Pods;
+                    live.notice = Some(Notice::Success(Some(pod.id.clone())));
+                    let mut data = (*snapshot).clone();
+                    if let Ok(pods) = &mut data.pods {
+                        pods.retain(|existing| existing.id != pod.id);
+                        pods.insert(0, Arc::unwrap_or_clone(pod));
+                        if let Some(session) = self.accounts.session.as_mut() {
+                            session.snapshot = Some(Arc::new(data));
+                        }
+                        return Task::none();
+                    }
+                }
+                Err(Failure::Api(Error::UnknownOutcome)) => {
+                    live.editor = None;
+                    live.tab = Tab::Pods;
+                    live.notice = Some(Notice::Failure(Error::UnknownOutcome));
+                }
+                Err(error) => {
+                    form.deploy_error = Some(error);
+                    return Task::none();
+                }
+            }
+            return self
+                .accounts
+                .update(accounts::Event::Refresh)
+                .map(Msg::Account);
+        }
         let response = matches!(
             event,
             Event::Offers(_)
@@ -372,9 +413,25 @@ impl App {
                     return Task::none();
                 };
                 if !change.valid_for(&snapshot) {
+                    if let Some(form) = live.editor.as_mut()
+                        && matches!(change, Change::Deploy { .. })
+                    {
+                        form.deploy_error =
+                            Some(runpod_cockpit::runpod::start::Failure::Api(Error::Conflict));
+                    }
                     return Task::none();
                 }
                 let client = session.client.clone();
+                if matches!(change, Change::Deploy { .. }) {
+                    if let Some(form) = live.editor.as_mut() {
+                        form.deploy_error = None;
+                    }
+                    live.busy = true;
+                    return Task::perform(
+                        async move { client.deploy(&change, &snapshot).await.map(Arc::new) },
+                        |result| Msg::Live(Event::Deployed(result)),
+                    );
+                }
                 let migrate = live.editor.as_ref().is_some_and(|form| form.auto_migrate);
                 let replacement = live
                     .editor

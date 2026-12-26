@@ -353,6 +353,113 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
 }
 
 #[test]
+fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreating() {
+    use live::{Edit, Event as Live, ImageEvent, Tab};
+    use runpod_cockpit::runpod::{
+        Pod,
+        catalog::{Cloud, Location, Offer, Stock},
+        images::Template,
+        start::Failure,
+    };
+    use std::sync::Arc;
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![]),
+                volumes: Ok(vec![]),
+                balance: Ok(10.),
+            }))),
+        ],
+    );
+    click(&mut app, labels.gpu_finder);
+    assert_eq!(app.live.tab, Tab::Gpus);
+    let offer = Offer {
+        id: "NVIDIA GeForce RTX 3070".into(),
+        name: "RTX 3070".into(),
+        memory: 8,
+        count: 1,
+        cloud: Cloud::Secure,
+        hourly: 0.26,
+        location: Location {
+            id: "EU-CZ-1".into(),
+            name: "EU-CZ-1".into(),
+            availability: Stock::High,
+        },
+    };
+    send(
+        &mut app,
+        [Msg::Live(Live::Offers(Ok(Arc::new(vec![offer]))))],
+    );
+    click(&mut app, labels.deploy);
+    send(
+        &mut app,
+        [Msg::Live(Live::Edit(Edit::Name("ollama".into())))],
+    );
+    click(&mut app, labels.browse_images);
+    let templates: Vec<Template> = serde_json::from_str(
+        r#"[{"id":"ollama-cuda","name":"Ollama CUDA","image":"ollama/ollama:latest","disk":40,"official":false,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":100}}]"#,
+    )
+    .unwrap();
+    send(
+        &mut app,
+        [Msg::Live(Live::Images(ImageEvent::Loaded(Ok(Arc::new(
+            templates,
+        )))))],
+    );
+    click(&mut app, labels.use_template);
+    let form = app.live.editor.as_ref().unwrap();
+    assert!(form.template);
+    assert_eq!(form.selected_image.as_ref().unwrap().name, "Ollama CUDA");
+    click(&mut app, labels.review_pod);
+    click(&mut app, labels.create_now);
+    assert!(app.live.busy);
+    assert!(app.live.editor.is_some());
+    send(
+        &mut app,
+        [Msg::Live(Live::Deployed(Err(Failure::Refused {
+            capacity: true,
+            message: "HTTP 409 GPU_UNAVAILABLE".into(),
+        })))],
+    );
+    assert!(!app.live.busy);
+    let form = app.live.editor.as_ref().expect("editor should stay open");
+    assert_eq!(
+        form.selected_image
+            .as_ref()
+            .map(|template| template.id.as_str()),
+        Some("ollama-cuda")
+    );
+    click(&mut app, labels.create_now);
+    assert!(app.live.busy);
+    let pod: Pod = serde_json::from_value(serde_json::json!({
+        "id":"pod-ollama","name":"ollama","cost":0.26,"gpu":{"id":"NVIDIA GeForce RTX 3070","count":1},
+        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start","terminate"]
+    }))
+    .unwrap();
+    send(&mut app, [Msg::Live(Live::Deployed(Ok(Arc::new(pod))))]);
+    assert!(!app.live.busy);
+    assert_eq!(app.live.tab, Tab::Pods);
+    assert!(app.live.editor.is_none());
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .unwrap();
+    let pods = snapshot.pods.as_ref().unwrap();
+    assert_eq!(pods.len(), 1);
+    assert_eq!(pods[0].id, "pod-ollama");
+    assert_eq!(pods[0].name, "ollama");
+}
+
+#[test]
 fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
     use live::{Edit, Event as Live, ImageEvent};
     use runpod_cockpit::runpod::images::Template;

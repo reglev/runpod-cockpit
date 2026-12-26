@@ -64,6 +64,10 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   auf Klick oder optional alle 60 Sekunden neu abgefragt. Ohne Standortangabe
   liefert Runpod nur eine allgemeine Verfügbarkeit, keine Reservierung.
 - **Pods:** Über eine GPU-Zeile einen Pod mit Image oder Template-ID erstellen.
+  Nach **Pod jetzt erstellen** zeigt der Dialog die laufende Anfrage. Bei einer
+  Ablehnung bleiben Vorlage und Eingaben erhalten, die Fehlermeldung steht
+  direkt im Dialog. Bei Erfolg erscheint der neue Pod sofort in der Pod-Liste.
+  Ist das Ergebnis unklar, prüfe vor einem erneuten Versuch die Pod-Liste.
   **Images durchsuchen** zeigt offizielle und verifizierte Pod-Vorlagen aus
   dem Runpod-Katalog, optional auch die Community-Top-100. Die Suche nach
   Name, Image, Tag und ID läuft innerhalb der gewählten Liste. Die Vorschläge

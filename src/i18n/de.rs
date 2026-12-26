@@ -167,6 +167,7 @@ pub(super) static LABELS: Labels = Labels {
     review_pod: "Pod prüfen",
     pod_requirements: "Pflichtfelder: Name, Image oder Template-ID und Speichergröße.",
     create_now: "Pod jetzt erstellen",
+    deploy_pending: "Pod wird erstellt · Warte auf Runpod …",
     back: "Zurück",
     need_name: "Bitte einen Namen eingeben.",
     need_image: "Docker-Image ohne Leerzeichen eingeben.",
