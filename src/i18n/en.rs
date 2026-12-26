@@ -193,7 +193,7 @@ pub(super) static LABELS: Labels = Labels {
     interrupt: "This interrupts running jobs. Unsaved container data may be lost.",
     destroy_pod: "Permanently delete this pod and its local disks. Network volumes are retained.",
     destroy_volume: "Permanently delete all data on this network volume.",
-    type_id: "Enter the resource ID to confirm",
+    type_id: "Enter the name to confirm",
     accepted: "Request accepted",
     rejected: "Request rejected. Check configuration, credit and limits.",
     conflict: "Resource or capacity changed. Refresh the list.",

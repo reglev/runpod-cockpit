@@ -193,7 +193,7 @@ pub(super) static LABELS: Labels = Labels {
     interrupt: "Laufende Jobs werden unterbrochen. Ungesicherte Containerdaten können verloren gehen.",
     destroy_pod: "Pod und lokale Datenträger endgültig löschen. Network Volumes bleiben erhalten.",
     destroy_volume: "Alle Daten auf diesem Network Volume endgültig löschen.",
-    type_id: "Zum Bestätigen die Ressourcen-ID eingeben",
+    type_id: "Zum Bestätigen den Namen eingeben",
     accepted: "Anfrage angenommen",
     rejected: "Anfrage abgelehnt. Konfiguration, Guthaben und Limits prüfen.",
     conflict: "Ressource oder Kapazität geändert. Liste aktualisieren.",

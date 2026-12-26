@@ -117,7 +117,7 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Das Cockpit prüft vor der Löschung, ob Pods das Volume verwenden.
 
 Live-Änderungen werden erst nach Bestätigung gesendet. Zum Löschen muss
-zusätzlich die Ressourcen-ID eingegeben werden. Bei einem unklaren Ergebnis
+zusätzlich der angezeigte Name eingegeben werden. Bei einem unklaren Ergebnis
 nach Verbindungsabbruch zuerst die Liste aktualisieren.
 
 Pro Runpod-Konto kann ein Schlüssel im System hinterlegt und nach erneuter

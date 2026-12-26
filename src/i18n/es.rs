@@ -193,7 +193,7 @@ pub(super) static LABELS: Labels = Labels {
     interrupt: "Se interrumpen los trabajos. Se pueden perder los datos del contenedor.",
     destroy_pod: "Eliminar el pod y los discos locales para siempre. Los volúmenes de red se conservan.",
     destroy_volume: "Eliminar todos los datos del volumen de red para siempre.",
-    type_id: "Introduce el ID del recurso para confirmar",
+    type_id: "Introduce el nombre para confirmar",
     accepted: "Solicitud aceptada",
     rejected: "Solicitud rechazada. Revisa la configuración, el saldo y los límites.",
     conflict: "Cambió el recurso o la capacidad. Actualiza la lista.",

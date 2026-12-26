@@ -233,12 +233,30 @@ impl Form {
 
     pub fn confirmed(&self) -> Option<Change> {
         let change = self.review.as_ref()?;
-        if change
-            .deletion_id()
-            .is_some_and(|id| id != self.confirmation.trim())
-        {
+        if change.deletion_id().is_some() && self.confirmation.trim() != self.name.trim() {
             return None;
         }
         Some(change.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runpod_cockpit::runpod::Snapshot;
+
+    #[test]
+    fn deletion_confirmation_accepts_the_visible_name_not_the_id() {
+        let snapshot = Snapshot {
+            pods: Ok(vec![]),
+            volumes: Ok(serde_json::from_str(r#"[{"id":"vol_123","name":"models","type":"STANDARD","size":10,"dataCenter":"EU-CZ-1"}]"#).unwrap()),
+            balance: Ok(0.),
+        };
+        let mut form =
+            Form::new(Draft::DeleteVolume("vol_123".into()), &snapshot, &[], &[]).unwrap();
+        form.edit(Edit::Confirmation("vol_123".into()), &[]);
+        assert!(form.confirmed().is_none());
+        form.edit(Edit::Confirmation("models".into()), &[]);
+        assert!(form.confirmed().is_some());
     }
 }
