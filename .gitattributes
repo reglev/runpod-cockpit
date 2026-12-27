@@ -1,0 +1,3 @@
+*.rs linguist-language=Rust
+*.png binary
+Cargo.lock linguist-generated=true
