@@ -1,6 +1,6 @@
 # Roadmap: LLM- und ComfyUI-Profile als eigenständige Add-ons
 
-**Referenz:** `python-final`, Rust `feature/rust-port` und lokale Nachbarprojekte. Die Etappen beschreiben das Zielbild. Für die aktuell verfügbaren Befehle siehe [README](README.md).
+**Referenz:** Rust `main`, archiviertes `python-final` und lokale Nachbarprojekte. Die Etappen beschreiben das Zielbild. Für die aktuell verfügbaren Befehle siehe [README](README.md).
 
 ### Umsetzungsstand der ersten Lieferung
 

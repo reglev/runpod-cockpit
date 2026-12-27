@@ -2,7 +2,7 @@
 
 ## Native Rust-UI – Konten und Demo
 
-Auf `feature/rust-port`: mit aktuellem stabilem Rust `cargo run --locked`
+Mit aktuellem stabilem Rust `cargo run --locked`
 starten. Für ein optimiertes Binary `cargo build --release --locked` verwenden
 (`target/release/runpod-cockpit`, unter Windows mit `.exe`). iced zeichnet
 die Oberfläche nativ mit Tiny Skia. Das Logo ist eingebettet.
@@ -306,7 +306,15 @@ Wechsel des laufenden Pods ist eine eigene Aktion (`Op::Switch`) mit Rückfrage.
 `cargo clippy --locked --all-targets -- -D warnings`
 und `cargo test --locked` ausführen.
 
-## Python-Version (`python-final`)
+## Archivierte Python-Version (`python-final`, `archive/python-final`)
+
+Die frühere Python-Oberfläche bleibt im Tag `python-final` und im Branch
+`archive/python-final` erhalten. Sie ist nicht mehr Bestandteil von `main`.
+Zum Ausprobieren den Archiv-Branch auschecken:
+
+```bash
+git switch archive/python-final
+```
 
 Lokales Desktop-Cockpit (Python 3 + Tkinter, nur Standardbibliothek) für
 Runpod-Deployments. Es steuert die Projekte über deren vorhandene Skripte
