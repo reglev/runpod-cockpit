@@ -519,7 +519,6 @@ impl Browser {
             Message::Group(k) if !busy && self.pending.is_none() && self.renaming.is_none() => {
                 self.cancel_status_check();
                 self.kind = k;
-                self.trusted = false;
                 self.invalidate_status();
                 self.rename_error = None;
                 return Task::none();
@@ -580,6 +579,7 @@ impl Browser {
                         .clone()
                         .or_else(|| catalog.profiles.first().map(|profile| profile.id.clone()));
                 }
+                self.trusted = true;
                 if self.kind == kind {
                     let renamed = self.renamed.clone();
                     self.invalidate_status();
@@ -1054,6 +1054,25 @@ mod tests {
         assert_eq!(browser.current().selection.id.as_deref(), Some("new"));
         assert_eq!(browser.renamed.as_deref(), Some("new"));
         assert_eq!(browser.rename_error, None);
+    }
+
+    #[test]
+    fn loading_catalog_enables_automatic_status_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+        browser.trusted = false;
+        let now = Instant::now();
+        assert!(browser.due(now).is_none());
+        let token = Arc::new(());
+        browser.llm.loading = Some(token.clone());
+        let data = browser.llm.data.clone();
+        let _ = browser.update(Message::Loaded(Kind::Llm, token, data), None);
+        assert!(browser.trusted);
+        assert!(matches!(browser.due(now), Some(Message::AutoCheck)));
     }
 
     #[test]

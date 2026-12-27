@@ -76,9 +76,8 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   vorhandenen Pod möglich.
   Diese Aktionen benötigen die bisherigen Projekt-Skripte und deren lokale
   Werkzeuge (`bash`, `runpodctl`, `jq`, `curl`, SSH), derzeit unter Linux und
-  macOS. Automatische Statusprüfungen starten erst nach der ersten
-  ausdrücklichen Status- oder Profilaktion. Die Profile im Demomodus bleiben
-  simuliert.
+  macOS. Automatische Statusprüfungen starten, sobald das Projektverzeichnis
+  ausdrücklich geladen wurde. Die Profile im Demomodus bleiben simuliert.
 - **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
   Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
   gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.
