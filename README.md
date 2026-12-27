@@ -62,7 +62,7 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   lokale Projektkonfigurationen schreibgeschützt über den gemeinsamen
   integrierten Rust-Leser; dabei werden keine Projekt-Shell-Skripte
   ausgeführt. Nach Eingabe des Pfads im Feld **Projektverzeichnis** (z. B.
-  `../runpod-llm` oder `../runpod/comfyui`) lädt **Profile neu laden** die
+  `../runpod-llm` oder `../runpod-comfyui`) lädt **Profile neu laden** die
   Profile. Verzeichnis und gewählte Gruppe bzw. das gewählte Profil werden
   pro Konto und Gruppe gemerkt. Der Hinweis **Lokale Konfiguration ·
   Ressourcennamen bestätigen keine Zuordnung** kennzeichnet lokale
@@ -315,7 +315,7 @@ Standardmäßig erkannt:
 | Gruppe | Projekt-Root | Profile |
 |---|---|---|
 | `LLM Profile` | `../runpod-llm` | `conf/*/config.env` + `config.env` |
-| `ComfyUI Profile` | `../runpod/comfyui` | `conf/*/config.env` |
+| `ComfyUI Profile` | `../runpod-comfyui` | `conf/*/config.env` |
 
 Weitere Projekte per Umgebungsvariable:
 

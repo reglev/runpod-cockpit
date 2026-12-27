@@ -82,7 +82,7 @@ impl Browser {
             account: Some(account.into()),
             kind: Kind::Llm,
             llm: group(Kind::Llm, "../runpod-llm"),
-            comfy: group(Kind::Comfyui, "../runpod/comfyui"),
+            comfy: group(Kind::Comfyui, "../runpod-comfyui"),
         };
     }
 
