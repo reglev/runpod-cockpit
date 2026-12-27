@@ -5,8 +5,8 @@ edition = "2024"
 rust-version = "1.88"
 
 [dependencies]
-runpod-core = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "201b087e2c223934a53ad5f7d01aef045a802f05" }
-runpod-plugin-api = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "201b087e2c223934a53ad5f7d01aef045a802f05" }
+runpod-core = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "5b3ca3491f91c01b96558d4ecfc8a483e2f8066b" }
+runpod-plugin-api = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "5b3ca3491f91c01b96558d4ecfc8a483e2f8066b" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "x11", "wayland", "canvas", "image-without-codecs", "tokio", "fira-sans"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "6"

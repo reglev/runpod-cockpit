@@ -246,15 +246,14 @@ impl App {
             };
             let mut shown = 0;
             for (index, offer) in offers.iter().enumerate() {
-                if offer.location.id.is_empty()
-                    || offer.location.availability == runpod_cockpit::runpod::catalog::Stock::None
-                {
+                if offer.location.availability == runpod_cockpit::runpod::catalog::Stock::None {
                     continue;
                 }
                 let cross = plan.needs_s3(offer);
-                let blocked = cross
-                    && (!runpod_cockpit::s3::s3_supported(&offer.location.id)
-                        || !runpod_cockpit::s3::s3_supported(&plan.location));
+                let blocked = (offer.location.id.is_empty() && !plan.mounts.is_empty())
+                    || (cross
+                        && (!runpod_cockpit::s3::s3_supported(&offer.location.id)
+                            || !runpod_cockpit::s3::s3_supported(&plan.location)));
                 let note = if cross {
                     if blocked {
                         labels.s3_not_supported

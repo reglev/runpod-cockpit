@@ -125,10 +125,14 @@ Dialoge haben Vorrang vor Tastenkürzeln.
 - **Migration / GPU wählen:** Im Startdialog öffnet **Migrieren / GPU wählen**
   die Zielauswahl. Das Cockpit übernimmt die Containerkonfiguration und wählt
   das Verfahren anhand des tatsächlichen Speichers. Der Quell-Pod und seine
-  Volumes bleiben immer erhalten. Fehlt bei einem gestoppten Pod die
-  Datacenter-ID, ist die explizite Zielauswahl ohne Network Volume weiterhin
-  möglich; die automatische Migration verlangt dagegen eine bekannte
-  Quellregion, um denselben Standort zu treffen.
+  Volumes bleiben immer erhalten. Die explizite Zielauswahl zeigt alle
+  verfügbaren Rechenzentren desselben GPU-Modells, derselben GPU-Anzahl und
+  Cloud. Meldet Runpod Bestand ohne Rechenzentrum (typisch für Community),
+  erscheint das Angebot als „Nicht angegeben“ und wird ohne
+  `dataCenterIds` angefragt; der Anbieter ordnet es dann zu. Fehlt bei einem
+  gestoppten Pod die Datacenter-ID, ist die explizite Zielauswahl ohne Network
+  Volume weiterhin möglich; die automatische Migration verlangt dagegen eine
+  bekannte Quellregion, um denselben Standort zu treffen.
   - **Kein persistenter Speicher oder unbekanntes Speicherprofil:** Es wird nur
     die Konfiguration übernommen; ein neuer Pod startet ohne Daten. Bei
     unbekanntem Speicherprofil weist das Cockpit darauf hin, dass keine Dateien

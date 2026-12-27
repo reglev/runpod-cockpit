@@ -899,3 +899,96 @@ fn replacement_picker_handles_community_pod_without_datacenter_or_network_volume
     assert!(app.live.transfers.s3_secret.is_none());
     assert!(!app.live.transfers.s3_unavailable);
 }
+
+#[test]
+fn community_local_disk_migration_accepts_offer_without_datacenter_or_s3() {
+    use live::{Event as Live, Tab};
+    use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
+    use std::sync::Arc;
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let pod: runpod_cockpit::runpod::Pod = serde_json::from_value(serde_json::json!({
+        "id":"local","name":"work","cost":0.13,"gpu":{"id":"RTX 3070","count":1},
+        "dataCenterId":null,"cloud":"COMMUNITY","status":"EXITED","locked":false,
+        "actions":["start","terminate"],
+        "mounts":{"persistent":{"size":20,"path":"/workspace"}}
+    }))
+    .unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![pod]),
+                volumes: Ok(vec![]),
+                balance: Ok(1.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Pods)),
+        ],
+    );
+    click(&mut app, labels.start);
+    click(&mut app, labels.other_gpu);
+    assert!(app.live.transfers.picking, "picker should open");
+    assert!(app.live.busy, "catalog request should be pending");
+    let offer = Offer {
+        id: "RTX 3070".into(),
+        name: "RTX 3070".into(),
+        memory: 8,
+        count: 1,
+        cloud: Cloud::Community,
+        hourly: 0.13,
+        location: Location {
+            id: String::new(),
+            name: String::new(),
+            availability: Stock::Low,
+        },
+    };
+    send(
+        &mut app,
+        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
+            offer,
+        ]))))],
+    );
+    assert!(app.live.transfers.alternatives.is_some());
+    assert!(!app.live.busy);
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.select_offer)
+            .is_ok(),
+        "select_offer should be shown"
+    );
+    assert!(
+        iced_test::simulator(app.view()).find(labels.empty).is_err(),
+        "offer list should not be empty"
+    );
+    click(&mut app, labels.select_offer);
+    assert!(!app.live.transfers.picking);
+    let form = app.live.editor.as_ref().unwrap();
+    let selected = form.replacement.as_ref().unwrap();
+    assert_eq!(selected.id, "RTX 3070");
+    assert_eq!(selected.cloud, Cloud::Community);
+    assert_eq!(selected.hourly, 0.13);
+    assert!(selected.location.id.is_empty());
+    assert!(selected.location.name.is_empty());
+    assert_eq!(selected.location.availability, Stock::Low);
+    let plan = form.migration.as_ref().unwrap();
+    assert!(!plan.needs_s3(selected));
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.s3_key)
+            .is_err(),
+        "no S3 key prompt should be shown"
+    );
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.save_key)
+            .is_err(),
+        "no S3 key action should be shown"
+    );
+    click(&mut app, labels.migrate_now);
+    assert!(app.live.transfers.busy("local"));
+    assert!(app.live.notice.is_none());
+    assert!(app.live.transfers.s3_secret.is_none());
+    assert!(!app.live.transfers.s3_unavailable);
+}
