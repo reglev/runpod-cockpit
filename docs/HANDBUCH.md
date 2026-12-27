@@ -54,18 +54,31 @@ Im Demomodus stehen Strg+P, Strg+N und Strg+R zur Verfügung. Offene
 Dialoge haben Vorrang vor Tastenkürzeln.
 
 - **Live-Profile:** Der Tab **Profile** (Strg+L, unter macOS Cmd+L) liest
-  lokale Projektkonfigurationen schreibgeschützt über den gemeinsamen
-  integrierten Rust-Leser; dabei werden keine Projekt-Shell-Skripte
-  ausgeführt. Nach Eingabe des Pfads im Feld **Projektverzeichnis** (z. B.
+  lokale Projektkonfigurationen über den gemeinsamen integrierten Rust-Leser.
+  Nach Eingabe des Pfads im Feld **Projektverzeichnis** (z. B.
   `../runpod-llm` oder `../runpod-comfyui`) lädt **Profile neu laden** die
-  Profile. Verzeichnis und gewähltes Profil werden
-  pro Konto und Gruppe gemerkt. Der Hinweis **Lokale Konfiguration ·
-  Ressourcennamen bestätigen keine Zuordnung** kennzeichnet lokale
-  Konfigurationsdaten: Gleichnamige Pods oder Volumes sind daraus allein
-  keine bestätigte Zuordnung. Schlägt das Lesen fehl, erscheint
-  **Projektverzeichnis kann nicht gelesen werden**. In dieser Ansicht werden
-  nur lokale Metadaten gelesen; schreibende Live-Aktionen sind noch nicht
-  umgesetzt (siehe [ROADMAP.md](../ROADMAP.md)).
+  Profile. Verzeichnis und gewähltes Profil werden pro Konto und Gruppe
+  gemerkt. Der Hinweis **Lokale Konfiguration · Ressourcennamen bestätigen
+  keine Zuordnung** kennzeichnet lokale Metadaten: Gleichnamige Pods oder
+  Volumes sind allein aus der Konfiguration nicht bestätigt. Schlägt das Lesen
+  fehl, erscheint **Projektverzeichnis kann nicht gelesen werden**.
+- **Profile ausführen:** **Status prüfen** (optional automatisch alle 15 s)
+  zeigt Volume, Pod, Server/API und Tunnel. **Starten** und **Problem beheben**
+  führen nach Bestätigung das vorhandene Projekt-Skript `up.sh --conf` aus;
+  ein fehlender Tunnel wird mit `--tunnel-only` repariert. **Stoppen (Pod
+  entfernen)** ruft `down.sh --conf` auf und löscht den Pod, nicht das Volume.
+  **Umbenennen** ändert `conf/<name>/` samt `.active-conf`. Während einer
+  Aktion zeigt das Cockpit Phase, Versuch, verstrichene Zeit, Live-Logs und
+  Exit-Code; **Abbrechen** beendet den lokalen Prozess, bereits erstellte
+  Cloud-Ressourcen können aber weiterlaufen. Bei GPU-Mangel kann der Start
+  wiederholt werden. Ein anderes Profil auf demselben Volume blockiert den
+  Start; bei kompatiblen In-place-Profilen ist der bestätigte Wechsel im
+  vorhandenen Pod möglich.
+  Diese Aktionen benötigen die bisherigen Projekt-Skripte und deren lokale
+  Werkzeuge (`bash`, `runpodctl`, `jq`, `curl`, SSH), derzeit unter Linux und
+  macOS. Automatische Statusprüfungen starten erst nach der ersten
+  ausdrücklichen Status- oder Profilaktion. Die Profile im Demomodus bleiben
+  simuliert.
 - **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
   Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
   gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.

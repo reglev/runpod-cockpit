@@ -220,8 +220,10 @@ impl App {
         } else if self.design != Design::Paper {
             40
         } else if dashboard
-            && (matches!(self.live.tab, live::Tab::Gpus | live::Tab::Pods)
-                || self.live.starts.pending())
+            && (matches!(
+                self.live.tab,
+                live::Tab::Gpus | live::Tab::Pods | live::Tab::Profiles
+            ) || self.live.starts.pending())
         {
             1000
         } else if self.accounts.screen != accounts::Screen::Demo {

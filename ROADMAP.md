@@ -9,7 +9,8 @@
 | M0 | `runpod-rs`: gemeinsame Profiltypen, Katalog v1 und lokaler Leser | Schemas für Aktionen, Fortschritt, Fehler und Versionsverhandlung |
 | M1 | `runpod-rs` mit `runpod-core`, `runpod-plugin-api`, `runpod-profile-cli` und `rp`; `runpod-llm` und `runpod-comfyui` binden eine feste Revision ein und liefern eigene Binaries. | Releases und Authentifizierung der privaten Abhängigkeit für CI klären, Dienst- und Tunnelprüfung |
 | M2 | Native Ansicht für die beiden eingebauten Gruppen, Auswahl je Konto und Projekt, explizites Laden. Der eingebaute Leser benötigt keinen Kindprozess. | Externe Manifestregistrierung, Prozessadapter und bestätigte Zuordnung über Ressourcen-IDs |
-| M3–M5 | Geplant | Schreibende Abläufe, Parität, native Pakete auf allen Zielplattformen prüfen |
+| M3/M4 | Im Branch `feature/profile-actions`: Status, Start, Startreparatur, Tunnelreparatur, Stoppen, Umbenennen, Konfliktwarnung, In-place-Wechsel, GPU-Retry und Live-Logs über die vorhandenen Projekt-Skripte. | Projektaktionen vollständig in die nativen Rust-CLIs und den Core überführen; Bash- und `runpodctl`-Abhängigkeit der Cockpit-Aktionen entfernen. |
+| M5 | Geplant | Native Pakete auf allen Zielplattformen prüfen |
 
 Die gemeinsamen Bibliotheken liegen in `reglev/runpod-rs`. Das Cockpit und die Projekt-Repositories hängen über Git-Revisionen davon ab; lokal ist kein gemeinsamer Workspace nötig. Die Manifests in `runpod-llm` und `runpod-comfyui` beschreiben die spätere Paketstruktur und lösen noch keine Programmausführung aus. Die Repositories sind privat; CI und andere Rechner benötigen deshalb Zugriff auf `runpod-rs`.
 

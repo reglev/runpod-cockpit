@@ -108,7 +108,32 @@ pub struct Dashboard {
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
         if let Event::Profiles(message) = event {
-            return self.live.profiles.update(message);
+            let snapshot = self
+                .accounts
+                .session
+                .as_ref()
+                .and_then(|session| session.snapshot.clone());
+            let refresh = matches!(&message, profiles::Message::Finished(_, Ok(())))
+                && self
+                    .live
+                    .profiles
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.action != profiles::actions::Action::Status);
+            let task = self
+                .live
+                .profiles
+                .update(message, snapshot.as_deref())
+                .map(profiles::msg);
+            if refresh {
+                return Task::batch([
+                    task,
+                    self.accounts
+                        .update(accounts::Event::Refresh)
+                        .map(Msg::Account),
+                ]);
+            }
+            return task;
         }
         match event {
             Event::Observed(sample) => {

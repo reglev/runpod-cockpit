@@ -114,6 +114,13 @@ impl App {
                 {
                     return self.monitor_pods(now);
                 }
+                if self.live.tab == crate::live::Tab::Profiles
+                    && !self.live.busy
+                    && !self.accounts.busy
+                    && let Some(message) = self.live.profiles.due(now)
+                {
+                    return self.update_live(crate::live::Event::Profiles(message));
+                }
             }
             Msg::Clear => {
                 self.entries.clear();

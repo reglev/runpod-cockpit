@@ -1,10 +1,23 @@
-//! Local profile metadata only. A matching name never authorizes a cloud action.
+//! Local profiles with explicit project workflow actions. Configuration names
+//! alone never authorize cloud operations; the user confirms every write.
+pub(crate) mod actions;
 use super::{Event, Msg};
 use crate::settings;
+use actions::{Action, Failure, Outcome, ProfileStatus, Running, Stage};
 use iced::Task;
+use runpod_cockpit::runpod::Snapshot;
 use runpod_plugin_api::{Catalog, Kind, Profile, catalog};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+const MAX_LOG_LINES: usize = 500;
+const MAX_OUTPUT_LINES: usize = 1500;
+const AUTO_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -13,6 +26,27 @@ pub enum Message {
     Load,
     Loaded(Kind, Arc<()>, Option<Arc<Catalog>>),
     Select(String),
+    Auto(bool),
+    Retry(bool),
+    Delay(u64),
+    Check,
+    AutoCheck,
+    Start,
+    Stop,
+    Repair,
+    Cancel,
+    Confirm,
+    Dismiss,
+    SelectActive,
+    InPlace,
+    RenameStart,
+    RenameInput(String),
+    RenameConfirm,
+    RenameCancel,
+    Line(Arc<()>, String),
+    RetryAttempt(Arc<()>, u32),
+    RetryWait(Arc<()>, u32, u64),
+    Finished(Arc<()>, Outcome),
 }
 
 pub fn msg(m: Message) -> Msg {
@@ -43,6 +77,26 @@ impl Group {
 pub struct Browser {
     account: Option<String>,
     pub kind: Kind,
+    pub running: Option<Running>,
+    pub logs: VecDeque<String>,
+    pub log_action: Option<Action>,
+    pub log_profile: Option<String>,
+    pub outcome: Option<(Action, Outcome)>,
+    pub status: Option<ProfileStatus>,
+    pub status_error: Option<Failure>,
+    pub status_checked: Option<Instant>,
+    pub pending: Option<actions::Confirm>,
+    pub renaming: Option<String>,
+    pub rename_value: String,
+    pub rename_error: Option<actions::RenameError>,
+    pub conflict: Option<actions::Conflict>,
+    pub volume_help: bool,
+    pub renamed: Option<String>,
+    pub retry_wait: Option<(u32, u64)>,
+    pub auto: bool,
+    pub trusted: bool,
+    pub retry: bool,
+    pub delay: u64,
     llm: Group,
     comfy: Group,
 }
@@ -52,6 +106,26 @@ impl Default for Browser {
         Self {
             account: None,
             kind: Kind::Llm,
+            running: None,
+            logs: VecDeque::new(),
+            log_action: None,
+            log_profile: None,
+            outcome: None,
+            status: None,
+            status_error: None,
+            status_checked: None,
+            pending: None,
+            renaming: None,
+            rename_value: String::new(),
+            rename_error: None,
+            conflict: None,
+            volume_help: false,
+            renamed: None,
+            retry_wait: None,
+            auto: true,
+            trusted: false,
+            retry: true,
+            delay: 30,
             llm: Group::default(),
             comfy: Group::default(),
         }
@@ -63,6 +137,107 @@ const FILE: &str = "profiles.json";
 
 fn preferences() -> Preferences {
     serde_json::from_str(&settings::read(FILE)).unwrap_or_default()
+}
+
+fn load_task(kind: Kind, root: PathBuf, token: Arc<()>) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let root = root.canonicalize().ok()?;
+                catalog(&root, kind).ok().map(Arc::new)
+            })
+            .await
+            .ok()
+            .flatten()
+        },
+        move |data| Message::Loaded(kind, token.clone(), data),
+    )
+}
+
+fn active_status(status: &str) -> bool {
+    matches!(
+        status,
+        "RUNNING" | "STARTING" | "PROVISIONING" | "RESTARTING"
+    )
+}
+
+fn config_inplace(root: &Path, id: &str, kind: Kind) -> (bool, Vec<String>) {
+    let path = if kind == Kind::Llm && id == "@root" {
+        root.join("config.env")
+    } else {
+        root.join("conf").join(id).join("config.env")
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (false, Vec::new());
+    };
+    let value = |wanted: &str| {
+        text.lines().find_map(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+            let (key, raw) = line.split_once('=')?;
+            (key.trim() == wanted).then(|| {
+                raw.trim()
+                    .trim_matches(|ch| ch == '"' || ch == '\'')
+                    .to_owned()
+            })
+        })
+    };
+    (
+        value("INPLACE_SWITCH").as_deref() == Some("1"),
+        value("INPLACE_POD_NAMES")
+            .map(|names| names.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
+    )
+}
+
+fn find_conflict(
+    profile: &Profile,
+    snapshot: Option<&Snapshot>,
+    profiles: &[Profile],
+    root: &Path,
+    kind: Kind,
+) -> Option<actions::Conflict> {
+    let snapshot = snapshot?;
+    let pods = snapshot.pods.as_ref().ok()?;
+    let volumes = snapshot.volumes.as_ref().ok()?;
+    let selected_pod = profile.pod_name.as_deref();
+    if pods
+        .iter()
+        .any(|pod| active_status(&pod.status) && Some(pod.name.as_str()) == selected_pod)
+    {
+        return None;
+    }
+    let volume_name = profile.volume_name.as_deref()?;
+    let volume_ids: Vec<&str> = volumes
+        .iter()
+        .filter(|volume| volume.name == volume_name)
+        .map(|volume| volume.id.as_str())
+        .collect();
+    if volume_ids.is_empty() {
+        return None;
+    }
+    for pod in pods.iter().filter(|pod| active_status(&pod.status)) {
+        let uses_volume = pod.mounts.as_ref().is_some_and(|mounts| {
+            mounts
+                .network
+                .iter()
+                .any(|mount| volume_ids.contains(&mount.volume_id.as_str()))
+        });
+        if uses_volume {
+            let other = profiles
+                .iter()
+                .find(|profile| profile.pod_name.as_deref() == Some(pod.name.as_str()));
+            let inplace = other.is_some_and(|other| {
+                config_inplace(root, &profile.id, kind).0 && config_inplace(root, &other.id, kind).0
+            });
+            return Some(actions::Conflict {
+                pod: pod.name.clone(),
+                profile: other.map(|profile| profile.id.clone()),
+                inplace,
+            });
+        }
+    }
+    None
 }
 
 impl Browser {
@@ -83,6 +258,7 @@ impl Browser {
             kind: Kind::Llm,
             llm: group(Kind::Llm, "../runpod-llm"),
             comfy: group(Kind::Comfyui, "../runpod-comfyui"),
+            ..Self::default()
         };
     }
 
@@ -93,99 +269,747 @@ impl Browser {
         }
     }
 
-    pub fn update(&mut self, message: Message) -> Task<Msg> {
-        let Some(account) = &self.account else {
-            return Task::none();
-        };
-        let kind = match &message {
-            Message::Loaded(k, ..) => *k,
-            _ => self.kind,
-        };
-        let group = match kind {
+    fn group(&mut self, kind: Kind) -> &mut Group {
+        match kind {
             Kind::Llm => &mut self.llm,
             Kind::Comfyui => &mut self.comfy,
+        }
+    }
+
+    fn invalidate_status(&mut self) {
+        self.status = None;
+        self.status_error = None;
+        self.status_checked = None;
+        self.outcome = None;
+        self.conflict = None;
+        self.volume_help = false;
+        self.retry_wait = None;
+        self.renamed = None;
+        self.logs.clear();
+        self.log_action = None;
+        self.log_profile = None;
+    }
+
+    fn selected_context(&self) -> Option<(Kind, Profile, PathBuf)> {
+        let group = self.current();
+        let profile = group.selected()?.clone();
+        Some((self.kind, profile, PathBuf::from(&group.selection.root)))
+    }
+
+    fn save_selection(&self, account: &str) {
+        let mut prefs = preferences();
+        prefs.entry(account.to_owned()).or_default().insert(
+            self.kind.id().into(),
+            Selection {
+                root: self.current().selection.root.clone(),
+                id: self.current().selection.id.clone(),
+            },
+        );
+        if let Ok(json) = serde_json::to_string(&prefs) {
+            let _ = settings::write(FILE, &json);
+        }
+    }
+
+    fn start_action(&mut self, action: Action, quiet: bool) -> Task<Message> {
+        let Some((kind, profile, root)) = self.selected_context() else {
+            return Task::none();
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = Arc::new(());
+        self.trusted = true;
+        self.running = Some(Running {
+            token: token.clone(),
+            cancel: cancel.clone(),
+            action,
+            kind,
+            quiet,
+            attempt: 1,
+            stage: Stage::Preparing,
+            started: Instant::now(),
+            output: VecDeque::new(),
+            cancelling: false,
+        });
+        if !quiet {
+            self.log_action = Some(action);
+            self.log_profile = Some(profile.id.clone());
+        }
+        self.pending = None;
+        self.renaming = None;
+        self.conflict = None;
+        self.volume_help = false;
+        self.renamed = None;
+        self.retry_wait = None;
+        if !quiet {
+            self.logs.clear();
+            self.outcome = None;
+        }
+        let script_profile = if kind == Kind::Llm && profile.id == "@root" {
+            "config.env".to_owned()
+        } else {
+            profile.id.clone()
+        };
+        actions::launch(
+            token,
+            root,
+            script_profile,
+            action,
+            self.retry && action.retryable(),
+            self.delay,
+            cancel,
+        )
+    }
+
+    fn selected_conflict(&self, snapshot: Option<&Snapshot>) -> Option<actions::Conflict> {
+        let (_, profile, _) = self.selected_context()?;
+        let profiles = self
+            .current()
+            .data
+            .as_ref()
+            .map_or(&[][..], |catalog| catalog.profiles.as_slice());
+        let root = PathBuf::from(&self.current().selection.root);
+        find_conflict(&profile, snapshot, profiles, &root, self.kind)
+    }
+
+    fn request_start(&mut self, action: Action, snapshot: Option<&Snapshot>) -> Task<Message> {
+        if self.running.is_some() || self.pending.is_some() || self.renaming.is_some() {
+            return Task::none();
+        }
+        let Some((_, profile, _)) = self.selected_context() else {
+            return Task::none();
+        };
+        if action != Action::Stop
+            && let Some(conflict) = find_conflict(
+                &profile,
+                snapshot,
+                self.current()
+                    .data
+                    .as_ref()
+                    .map_or(&[][..], |catalog| catalog.profiles.as_slice()),
+                Path::new(&self.current().selection.root),
+                self.kind,
+            )
+        {
+            self.conflict = Some(conflict);
+            return Task::none();
+        }
+        self.conflict = None;
+        self.volume_help = false;
+        self.renamed = None;
+        self.pending = Some(match action {
+            Action::Stop => actions::Confirm::Stop,
+            Action::Repair => actions::Confirm::Repair,
+            _ => actions::Confirm::Start,
+        });
+        Task::none()
+    }
+
+    pub fn due(&self, now: Instant) -> Option<Message> {
+        if !self.auto
+            || !self.trusted
+            || self.running.is_some()
+            || self.pending.is_some()
+            || self.renaming.is_some()
+            || self.selected_context().is_none()
+        {
+            return None;
+        }
+        if self
+            .status_checked
+            .is_some_and(|stamp| now.duration_since(stamp) < AUTO_INTERVAL)
+        {
+            return None;
+        }
+        Some(Message::AutoCheck)
+    }
+
+    pub fn update(&mut self, message: Message, snapshot: Option<&Snapshot>) -> Task<Message> {
+        let Some(account) = self.account.clone() else {
+            return Task::none();
+        };
+        let busy = self.running.is_some();
         match message {
-            Message::Group(k) => {
+            Message::Group(k) if !busy && self.pending.is_none() && self.renaming.is_none() => {
                 self.kind = k;
+                self.trusted = false;
+                self.invalidate_status();
+                self.rename_error = None;
                 return Task::none();
             }
-            Message::Root(root) => {
-                *group = Group {
+            Message::Group(_) => return Task::none(),
+            Message::Root(root) if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                let kind = self.kind;
+                self.trusted = false;
+                *self.group(kind) = Group {
                     selection: Selection { root, id: None },
                     ..Group::default()
                 };
+                self.save_selection(&account);
+                self.invalidate_status();
+                self.rename_error = None;
                 return Task::none();
             }
-            Message::Load => {
-                if group.selection.root.is_empty() || group.loading.is_some() {
+            Message::Root(_) => return Task::none(),
+            Message::Load if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                let kind = self.kind;
+                let root_text = self.current().selection.root.clone();
+                if root_text.is_empty() || self.current().loading.is_some() {
                     return Task::none();
                 }
-                let root = std::path::absolute(&group.selection.root)
-                    .unwrap_or_else(|_| PathBuf::from(&group.selection.root));
+                let root =
+                    std::path::absolute(&root_text).unwrap_or_else(|_| PathBuf::from(&root_text));
                 if let Some(path) = root.to_str() {
-                    group.selection.root = path.into();
+                    self.group(kind).selection.root = path.into();
                 }
                 let token = Arc::new(());
-                group.loading = Some(token.clone());
-                group.failed = false;
-                return Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let root = root.canonicalize().ok()?;
-                            catalog(&root, kind).ok().map(Arc::new)
-                        })
-                        .await
-                        .ok()
-                        .flatten()
-                    },
-                    move |data| msg(Message::Loaded(kind, token.clone(), data)),
-                );
+                self.group(kind).loading = Some(token.clone());
+                self.group(kind).failed = false;
+                self.invalidate_status();
+                self.rename_error = None;
+                return load_task(kind, root, token);
             }
-            Message::Loaded(_, token, data) => {
+            Message::Load => return Task::none(),
+            Message::Loaded(kind, token, data) => {
+                let group = self.group(kind);
                 if !group
                     .loading
                     .as_ref()
-                    .is_some_and(|t| Arc::ptr_eq(t, &token))
+                    .is_some_and(|current| Arc::ptr_eq(current, &token))
                 {
                     return Task::none();
                 }
                 group.loading = None;
                 group.data = data;
-                let Some(data) = &group.data else {
+                let Some(catalog) = &group.data else {
                     group.failed = true;
                     return Task::none();
                 };
                 if group.selected().is_none() {
-                    group.selection.id = data
+                    group.selection.id = catalog
                         .active
                         .clone()
-                        .or_else(|| data.profiles.first().map(|p| p.id.clone()));
+                        .or_else(|| catalog.profiles.first().map(|profile| profile.id.clone()));
                 }
+                if self.kind == kind {
+                    let renamed = self.renamed.clone();
+                    self.invalidate_status();
+                    self.renamed = renamed;
+                }
+                self.save_selection(&account);
             }
-            Message::Select(id) => {
-                if !group
+            Message::Select(id) if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                if !self
+                    .current()
                     .data
                     .as_ref()
-                    .is_some_and(|c| c.profiles.iter().any(|p| p.id == id))
+                    .is_some_and(|catalog| catalog.profiles.iter().any(|profile| profile.id == id))
                 {
                     return Task::none();
                 }
-                group.selection.id = Some(id);
+                self.current_selection().id = Some(id);
+                self.save_selection(&account);
+                self.invalidate_status();
+                self.rename_error = None;
+            }
+            Message::Select(_) => return Task::none(),
+            Message::Auto(value) => {
+                self.auto = value;
+                return Task::none();
+            }
+            Message::Retry(value) => {
+                self.retry = value;
+                return Task::none();
+            }
+            Message::Delay(value) => {
+                self.delay = value;
+                return Task::none();
+            }
+            Message::Check if !busy => {
+                self.pending = None;
+                self.renaming = None;
+                self.volume_help = false;
+                return self.start_action(Action::Status, false);
+            }
+            Message::Check => return Task::none(),
+            Message::AutoCheck if !busy => {
+                return self.start_action(Action::Status, true);
+            }
+            Message::AutoCheck => return Task::none(),
+            Message::Start => return self.request_start(Action::Start, snapshot),
+            Message::Stop => return self.request_start(Action::Stop, snapshot),
+            Message::Repair if !busy => {
+                let Some(status) = self.status else {
+                    return Task::none();
+                };
+                return match status.repair() {
+                    actions::Repair::None => Task::none(),
+                    actions::Repair::Volume => {
+                        self.volume_help = true;
+                        Task::none()
+                    }
+                    actions::Repair::Tunnel => self.start_action(Action::Tunnel, false),
+                    actions::Repair::Start => self.request_start(Action::Repair, snapshot),
+                };
+            }
+            Message::Repair => return Task::none(),
+            Message::Cancel => {
+                if let Some(running) = &mut self.running {
+                    running.cancelling = true;
+                    running
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    self.pending = None;
+                    self.renaming = None;
+                }
+                return Task::none();
+            }
+            Message::Confirm if !busy => {
+                let Some(confirm) = self.pending.take() else {
+                    return Task::none();
+                };
+                if !matches!(confirm, actions::Confirm::Stop | actions::Confirm::InPlace)
+                    && let Some(conflict) = self.selected_conflict(snapshot)
+                {
+                    self.conflict = Some(conflict);
+                    return Task::none();
+                }
+                return match confirm {
+                    actions::Confirm::Start | actions::Confirm::InPlace => {
+                        self.start_action(Action::Start, false)
+                    }
+                    actions::Confirm::Repair => self.start_action(Action::Repair, false),
+                    actions::Confirm::Stop => self.start_action(Action::Stop, false),
+                };
+            }
+            Message::Confirm => return Task::none(),
+            Message::Dismiss => {
+                self.pending = None;
+                self.rename_error = None;
+                self.renaming = None;
+                self.rename_value.clear();
+                self.volume_help = false;
+                return Task::none();
+            }
+            Message::SelectActive => {
+                if let Some(profile) = self.conflict.take().and_then(|conflict| conflict.profile) {
+                    self.current_selection().id = Some(profile);
+                    self.save_selection(&account);
+                    self.invalidate_status();
+                }
+                return Task::none();
+            }
+            Message::InPlace if !busy => {
+                if self
+                    .conflict
+                    .as_ref()
+                    .is_some_and(|conflict| conflict.inplace)
+                {
+                    self.conflict = None;
+                    self.pending = Some(actions::Confirm::InPlace);
+                }
+                return Task::none();
+            }
+            Message::InPlace => return Task::none(),
+            Message::RenameStart if !busy && self.pending.is_none() => {
+                let Some(id) = self.current().selected().map(|profile| profile.id.clone()) else {
+                    return Task::none();
+                };
+                if id == "@root" || id == "config.env" {
+                    self.rename_error = Some(actions::RenameError::Root);
+                    return Task::none();
+                }
+                self.rename_value = id.clone();
+                self.renaming = Some(id);
+                self.rename_error = None;
+                self.outcome = None;
+                self.volume_help = false;
+                return Task::none();
+            }
+            Message::RenameStart => return Task::none(),
+            Message::RenameInput(value) => {
+                self.rename_value = value;
+                self.rename_error = None;
+                return Task::none();
+            }
+            Message::RenameCancel => {
+                self.renaming = None;
+                self.rename_value.clear();
+                self.rename_error = None;
+                return Task::none();
+            }
+            Message::RenameConfirm if !busy => {
+                let Some(old) = self.renaming.take() else {
+                    return Task::none();
+                };
+                let root = PathBuf::from(&self.current().selection.root);
+                let kind = self.kind;
+                match actions::rename_profile(&root, &old, &self.rename_value) {
+                    Ok(new) => {
+                        self.group(kind).selection.id = Some(new.clone());
+                        self.save_selection(&account);
+                        self.renamed = Some(new.clone());
+                        self.rename_value.clear();
+                        self.rename_error = None;
+                        self.invalidate_status();
+                        self.renamed = Some(new);
+                        let token = Arc::new(());
+                        self.group(kind).loading = Some(token.clone());
+                        self.group(kind).failed = false;
+                        return load_task(kind, root, token);
+                    }
+                    Err(error) => self.rename_error = Some(error),
+                }
+                return Task::none();
+            }
+            Message::RenameConfirm => return Task::none(),
+            Message::Line(token, line) => {
+                let Some(running) = &mut self.running else {
+                    return Task::none();
+                };
+                if !Arc::ptr_eq(&running.token, &token) {
+                    return Task::none();
+                }
+                running.stage.advance(&line);
+                running.output.push_back(line.clone());
+                if running.output.len() > MAX_OUTPUT_LINES {
+                    running.output.pop_front();
+                }
+                self.retry_wait = None;
+                if !running.quiet {
+                    self.logs.push_back(line);
+                    if self.logs.len() > MAX_LOG_LINES {
+                        self.logs.pop_front();
+                    }
+                }
+                return Task::none();
+            }
+            Message::RetryAttempt(token, attempt) => {
+                if let Some(running) = &mut self.running
+                    && Arc::ptr_eq(&running.token, &token)
+                {
+                    running.attempt = attempt;
+                    running.stage = Stage::Provisioning;
+                    self.retry_wait = None;
+                }
+                return Task::none();
+            }
+            Message::RetryWait(token, attempt, delay) => {
+                if let Some(running) = &mut self.running
+                    && Arc::ptr_eq(&running.token, &token)
+                {
+                    running.stage = Stage::Provisioning;
+                    self.retry_wait = Some((attempt + 1, delay));
+                }
+                return Task::none();
+            }
+            Message::Finished(token, result) => {
+                let Some(running) = self.running.take() else {
+                    return Task::none();
+                };
+                if !Arc::ptr_eq(&running.token, &token) {
+                    return Task::none();
+                }
+                self.retry_wait = None;
+                if running.action == Action::Status {
+                    self.status_checked = Some(Instant::now());
+                    if result.is_ok() {
+                        let output = running.output.iter().cloned().collect::<Vec<_>>();
+                        self.status = Some(actions::parse_status(running.kind, &output));
+                        self.status_error = None;
+                    } else {
+                        self.status = None;
+                        self.status_error = result.as_ref().err().copied();
+                    }
+                    if !running.quiet {
+                        self.outcome = Some((running.action, result));
+                    }
+                } else {
+                    self.status = None;
+                    self.status_error = None;
+                    self.status_checked = None;
+                    self.outcome = Some((running.action, result));
+                }
+                return Task::none();
             }
         }
-        let mut prefs = preferences();
-        let selection = Selection {
-            root: group.selection.root.clone(),
-            id: group.selection.id.clone(),
-        };
-        prefs
-            .entry(account.clone())
-            .or_default()
-            .insert(kind.id().into(), selection);
-        if let Ok(json) = serde_json::to_string(&prefs) {
-            let _ = settings::write(FILE, &json);
-        }
         Task::none()
+    }
+
+    fn current_selection(&mut self) -> &mut Selection {
+        let kind = self.kind;
+        &mut self.group(kind).selection
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, pod: &str, volume: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            engine: "llm".into(),
+            pod_name: Some(pod.into()),
+            volume_name: Some(volume.into()),
+            gpu: None,
+            location: None,
+        }
+    }
+
+    fn browser(root: &Path, profiles: Vec<Profile>, selected: &str) -> Browser {
+        Browser {
+            account: Some("acct".into()),
+            kind: Kind::Llm,
+            llm: Group {
+                selection: Selection {
+                    root: root.to_string_lossy().into_owned(),
+                    id: Some(selected.into()),
+                },
+                data: Some(Arc::new(Catalog {
+                    protocol: 1,
+                    plugin: Kind::Llm.id().into(),
+                    active: Some(selected.into()),
+                    profiles,
+                })),
+                ..Group::default()
+            },
+            ..Browser::default()
+        }
+    }
+
+    fn running(action: Action) -> Running {
+        Running {
+            token: Arc::new(()),
+            cancel: Arc::new(AtomicBool::new(false)),
+            action,
+            kind: Kind::Llm,
+            quiet: false,
+            attempt: 1,
+            stage: Stage::Preparing,
+            started: Instant::now(),
+            output: VecDeque::new(),
+            cancelling: false,
+        }
+    }
+
+    fn active_snapshot() -> Snapshot {
+        Snapshot {
+            pods: Ok(vec![
+                serde_json::from_value(serde_json::json!({
+                    "name": "pod-active",
+                    "id": "pod-active-id",
+                    "status": "RUNNING",
+                    "cost": 0.0,
+                    "mounts": {
+                        "network": [{ "volumeId": "vol-id", "path": "/workspace" }]
+                    }
+                }))
+                .unwrap(),
+            ]),
+            volumes: Ok(vec![
+                serde_json::from_value(serde_json::json!({
+                    "type": "STANDARD",
+                    "name": "shared",
+                    "id": "vol-id",
+                    "size": 10,
+                    "dataCenter": "EU-CZ-1"
+                }))
+                .unwrap(),
+            ]),
+            balance: Ok(0.0),
+        }
+    }
+
+    #[test]
+    fn start_opens_confirm_and_cancel_clears_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+
+        let _ = browser.update(Message::Start, None);
+        assert_eq!(browser.pending, Some(actions::Confirm::Start));
+
+        let _ = browser.update(Message::Cancel, None);
+        assert_eq!(browser.pending, None);
+    }
+
+    #[test]
+    fn stop_opens_confirm_without_volume_conflict_block() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![
+                profile("selected", "pod-selected", "shared"),
+                profile("active", "pod-active", "shared"),
+            ],
+            "selected",
+        );
+        let snapshot = active_snapshot();
+
+        let _ = browser.update(Message::Stop, Some(&snapshot));
+        assert_eq!(browser.pending, Some(actions::Confirm::Stop));
+        assert_eq!(browser.conflict, None);
+    }
+
+    #[test]
+    fn start_detects_volume_conflict_without_pending_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![
+                profile("selected", "pod-selected", "shared"),
+                profile("active", "pod-active", "shared"),
+            ],
+            "selected",
+        );
+        let snapshot = active_snapshot();
+
+        let _ = browser.update(Message::Start, Some(&snapshot));
+        assert_eq!(browser.pending, None);
+        assert_eq!(
+            browser.conflict,
+            Some(actions::Conflict {
+                pod: "pod-active".into(),
+                profile: Some("active".into()),
+                inplace: false,
+            })
+        );
+    }
+
+    #[test]
+    fn compatible_inplace_switch_allows_inplace_and_select_active() {
+        let root = tempfile::tempdir().unwrap();
+        for (id, pod) in [("selected", "pod-selected"), ("active", "pod-active")] {
+            let dir = root.path().join("conf").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("config.env"),
+                format!("POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\n"),
+            )
+            .unwrap();
+        }
+        let profiles = catalog(root.path(), Kind::Llm).unwrap().profiles;
+        let mut browser = browser(root.path(), profiles, "selected");
+        let snapshot = active_snapshot();
+
+        let _ = browser.update(Message::Start, Some(&snapshot));
+        assert_eq!(
+            browser.conflict,
+            Some(actions::Conflict {
+                pod: "pod-active".into(),
+                profile: Some("active".into()),
+                inplace: true,
+            })
+        );
+
+        let _ = browser.update(Message::InPlace, None);
+        assert_eq!(browser.conflict, None);
+        assert_eq!(browser.pending, Some(actions::Confirm::InPlace));
+
+        let _ = browser.update(Message::Cancel, None);
+        let _ = browser.update(Message::Start, Some(&snapshot));
+        let _ = browser.update(Message::SelectActive, None);
+        assert_eq!(browser.current().selection.id.as_deref(), Some("active"));
+        assert_eq!(browser.conflict, None);
+    }
+
+    #[test]
+    fn rename_confirm_renames_directory_active_conf_and_selection() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("conf/old")).unwrap();
+        std::fs::write(root.path().join("conf/old/config.env"), "ENGINE=llm\n").unwrap();
+        std::fs::write(root.path().join(".active-conf"), "old\n").unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("old", "pod-old", "shared")],
+            "old",
+        );
+
+        let _ = browser.update(Message::RenameStart, None);
+        assert_eq!(browser.renaming.as_deref(), Some("old"));
+        let _ = browser.update(Message::RenameInput("new".into()), None);
+        let _ = browser.update(Message::RenameConfirm, None);
+
+        assert!(!root.path().join("conf/old").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("conf/new/config.env")).unwrap(),
+            "ENGINE=llm\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(".active-conf")).unwrap(),
+            "conf/new/config.env\n"
+        );
+        assert_eq!(browser.current().selection.id.as_deref(), Some("new"));
+        assert_eq!(browser.renamed.as_deref(), Some("new"));
+        assert_eq!(browser.rename_error, None);
+    }
+
+    #[test]
+    fn auto_status_due_respects_auto_flag_running_and_recent_check() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+        let now = Instant::now();
+
+        assert!(browser.due(now).is_none());
+        browser.trusted = true;
+        assert!(matches!(browser.due(now), Some(Message::AutoCheck)));
+        browser.auto = false;
+        assert!(browser.due(now).is_none());
+        browser.auto = true;
+        browser.running = Some(running(Action::Status));
+        assert!(browser.due(now).is_none());
+        browser.running = None;
+        browser.status_checked = Some(now);
+        assert!(browser.due(now + Duration::from_secs(14)).is_none());
+        assert!(matches!(
+            browser.due(now + AUTO_INTERVAL),
+            Some(Message::AutoCheck)
+        ));
+    }
+
+    #[test]
+    fn finished_status_ok_parses_output_and_sets_status_and_checked_time() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+
+        let _ = browser.update(Message::Check, None);
+        let running = browser.running.as_mut().unwrap();
+        let token = running.token.clone();
+        running.output.extend(
+            [
+                "Volume-Bereitschaft: BEREIT",
+                "Pod-Bereitschaft: BEREIT",
+                "Tunnel-Bereitschaft: BEREIT",
+                "Gesamtstatus: BEREIT",
+            ]
+            .map(str::to_owned),
+        );
+        assert_eq!(browser.status_checked, None);
+
+        let _ = browser.update(Message::Finished(token, Ok(())), None);
+        assert!(browser.running.is_none());
+        assert!(browser.status_checked.is_some());
+        assert_eq!(browser.status_error, None);
+        assert_eq!(
+            browser.status,
+            Some(ProfileStatus {
+                volume: actions::VolumeState::Ready,
+                pod: actions::PodState::Ready,
+                tunnel: actions::TunnelState::Ready,
+                total: actions::TotalState::Ready,
+            })
+        );
+        assert_eq!(browser.outcome, Some((Action::Status, Ok(()))));
     }
 }
