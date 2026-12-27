@@ -211,37 +211,51 @@ Einstellungen bleiben nach dem Neustart erhalten. Voreinstellung ist Deutsch.
 Im Demomodus werden keine Projekte, Shell-Skripte oder Runpod-Dienste aufgerufen.
 Zum Ausprobieren: `llama-local` für den Profilwechsel, `ComfyUI Profile`
 für Start/Abbruch, `Pods → qwen-32b → Neustart` für die Tunnelreparatur.
-Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --workspace --locked`.
+Der GPU-Retry ist vorerst nur eine Einstellung. Tests: `cargo test --locked`.
 
-### Native Profil-CLIs (Lesepfad)
+### Gemeinsame Rust-Pakete und native CLIs
 
-Die nativen Profil-CLIs im Workspace sind derzeit auf lesende Befehle
-beschränkt (`describe`, `doctor`, `profiles list`, `status`). Sie lesen die
-Konfiguration als Daten und führen keine Projekt-Skripte aus. Beispiele aus
-dem Repository heraus:
+Der UI-unabhängige Core und die Plugin-Schnittstelle werden als versionierte
+Rust-Pakete aus dem privaten Repository
+[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs) eingebunden. Das
+Cockpit pinnt dort einen Commit; zum Bauen wird Zugriff über den lokalen
+Git-SSH-Schlüssel benötigt. Der Core wird direkt einkompiliert, eine separate
+Installation ist nicht nötig. `.cargo/config.toml` aktiviert dafür den
+System-Git-Client.
 
-```bash
-cargo run -p runpod-profile-cli --bin runpod-llm -- --root ../runpod-llm --json profiles list
-cargo run -p runpod-profile-cli --bin runpod-comfyui -- --root ../runpod/comfyui --json profiles list
-```
-
-Alle drei CLI-Programme ohne Desktop-Oberfläche bauen:
+Die eigenständigen Programme liegen in ihren Projekt-Repositorys:
 
 ```bash
-cargo build --locked --release -p rp -p runpod-profile-cli
+# LLM-Profil-CLI
+git clone git@github.com:reglev/runpod-llm.git
+cd runpod-llm
+git switch feature/rust-cli
+cargo run --release -- --root . --json profiles list
+
+# ComfyUI-Profil-CLI
+git clone git@github.com:reglev/runpod-comfyui.git
+cd runpod-comfyui
+cargo run --release -- --json profiles list
+
+# Ergänzende Runpod-CLI
+git clone git@github.com:reglev/runpod-rs.git
+cd runpod-rs
+cargo run --release -p rp -- accounts list
 ```
 
-Die Programme liegen danach in `target/release/` (unter Windows mit `.exe`).
-Für ein neues Konto den Schlüssel aus einem Passwortmanager per Pipe an
+Die Profil-CLIs sind derzeit auf lesende Befehle beschränkt (`describe`,
+`doctor`, `profiles list`, `status`). Sie lesen die Konfiguration als Daten und
+führen keine Projekt-Skripte aus. `--account ID --pod-id POD` prüft zusätzlich
+einen ausdrücklich gewählten Pod; der Containerstatus belegt noch nicht, dass
+ein Modell oder ComfyUI bereit ist. Die LLM-ID `@root` steht für die
+Konfiguration direkt im Projektverzeichnis.
+
+Für ein neues Konto den Schlüssel per Pipe an
 `rp accounts add --name Arbeit --key-stdin` übergeben. Der Befehl prüft die
 Identität bei Runpod, speichert den Schlüssel im Betriebssystem-Schlüsselbund
 und lehnt bereits registrierte Konten ab. Eine GUI ist dafür nicht erforderlich.
-`rp accounts list` zeigt die lokal registrierten Konten. Die ausgegebene ID
-für `rp pods list --account ID` oder `rp volumes list --account ID` verwenden.
-`status --profile PROFIL` zeigt die lokale Konfiguration; mit `--account ID`
-und `--pod-id POD` prüft die Profil-CLI zusätzlich den angegebenen Pod.
-Die ID `@root` steht für die LLM-Konfiguration direkt im Projektverzeichnis.
-Der Containerstatus belegt noch nicht, dass ein Modell oder ComfyUI bereit ist.
+`rp accounts list` zeigt die lokalen Konten; deren ID wird für
+`rp pods list --account ID` und `rp volumes list --account ID` verwendet.
 Weitere Etappen stehen in [ROADMAP.md](ROADMAP.md).
 
 ### Wo ändere ich was?
@@ -254,11 +268,11 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | Fenstergröße, Startwerte und Nachrichten (`Msg`) | [main.rs](src/main.rs) |
 | Kontoeinrichtung und Live-Übersicht | [view/accounts.rs](src/view/accounts.rs), [view/live.rs](src/view/live.rs) |
 | GPU-Suche, Live-Formulare und SSH | [live.rs](src/live.rs), [live/](src/live/), [view/live/](src/view/live/) |
-| Katalogabfragen und REST-Änderungen | [crates/core/src/runpod/catalog.rs](crates/core/src/runpod/catalog.rs), [crates/core/src/runpod/operations.rs](crates/core/src/runpod/operations.rs) |
+| Katalogabfragen und REST-Änderungen | `runpod-rs`: `crates/core/src/runpod/catalog.rs`, `crates/core/src/runpod/operations.rs` |
 | Sitzungen und Kontowechsel | [accounts.rs](src/accounts.rs) |
-| UI-unabhängige Dienste für Vault, REST v2 und S3 | [crates/core/src/vault.rs](crates/core/src/vault.rs), [crates/core/src/runpod.rs](crates/core/src/runpod.rs), [crates/core/src/s3.rs](crates/core/src/s3.rs) |
-| Gemeinsame Profil-Metadaten und lokaler Leser | [crates/plugin-api/src/lib.rs](crates/plugin-api/src/lib.rs) |
-| Native Profil-CLIs | [crates/profile-cli/src/lib.rs](crates/profile-cli/src/lib.rs) |
+| UI-unabhängige Dienste für Vault, REST v2 und S3 | `runpod-rs`: `crates/core/src/{vault,runpod,s3}.rs` |
+| Gemeinsame Profil-Metadaten und lokaler Leser | `runpod-rs`: `crates/plugin-api/src/lib.rs` |
+| Native Profil-CLIs | `runpod-rs`: `crates/profile-cli/src/lib.rs`; Binaries in `runpod-llm` und `runpod-comfyui` |
 | Kopfzeile, Metriken, Profilauswahl und Konsolen | [view.rs](src/view.rs) |
 | Statusmeldung, Farbe und passende Aktion | [view/status.rs](src/view/status.rs) |
 | Pod- und Volume-Listen, Doppelklick, Mehrfachauswahl | [view/resources.rs](src/view/resources.rs) |
@@ -273,7 +287,7 @@ Die Reihenfolge im Code entspricht dem Fenster von oben nach unten.
 | Tests der Bedienabläufe | [tests.rs](src/tests.rs) |
 
 Die früheren Module `src/runpod*`, `src/s3.rs` und `src/vault.rs` liegen jetzt
-unter `crates/core/src/`.
+im externen Repository `reglev/runpod-rs` unter `crates/core/src/`.
 
 **Beispiel: Doppelklick auf einen Pod.** `resource_rows` sendet
 `Msg::ShowProfile(index)`. `update` schließt die Liste und wählt das Profil aus.
@@ -281,9 +295,9 @@ unter `crates/core/src/`.
 Der Button „Zum aktiven Profil“ sendet dieselbe Nachricht. Der tatsächliche
 Wechsel des laufenden Pods ist eine eigene Aktion (`Op::Switch`) mit Rückfrage.
 
-**Vor einem Commit:** `cargo fmt --all --check`,
-`cargo clippy --workspace --locked --all-targets -- -D warnings`
-und `cargo test --workspace --locked` ausführen.
+**Vor einem Commit:** `cargo fmt --check`,
+`cargo clippy --locked --all-targets -- -D warnings`
+und `cargo test --locked` ausführen.
 
 ## Python-Version (`python-final`)
 

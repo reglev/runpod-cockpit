@@ -1,5 +1,0 @@
-protocol = 1
-id = "runpod.llm"
-name = "LLM Profile"
-executable = "bin/runpod-llm"
-capabilities = ["profiles.list", "status", "doctor"]

@@ -1,5 +1,0 @@
-protocol = 1
-id = "runpod.comfyui"
-name = "ComfyUI Profile"
-executable = "bin/runpod-comfyui"
-capabilities = ["profiles.list", "status", "doctor"]

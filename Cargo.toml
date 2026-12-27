@@ -1,7 +1,3 @@
-[workspace]
-members = ["crates/*"]
-resolver = "3"
-
 [package]
 name = "runpod-cockpit"
 version = "0.1.0"
@@ -9,8 +5,8 @@ edition = "2024"
 rust-version = "1.88"
 
 [dependencies]
-runpod-core = { path = "crates/core" }
-runpod-plugin-api = { path = "crates/plugin-api" }
+runpod-core = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "1aa20579dbd173fb52f2abf60f0cae89d054de3d" }
+runpod-plugin-api = { git = "ssh://git@github.com/reglev/runpod-rs.git", rev = "1aa20579dbd173fb52f2abf60f0cae89d054de3d" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "x11", "wayland", "canvas", "image-without-codecs", "tokio", "fira-sans"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "6"

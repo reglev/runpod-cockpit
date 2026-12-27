@@ -4,14 +4,20 @@
 
 ### Umsetzungsstand der ersten Lieferung
 
-| Bereich | Im Workspace | Nächster Schritt |
+| Bereich | Stand | Nächster Schritt |
 |---|---|---|
-| M0 | `crates/plugin-api`: gemeinsame Profiltypen, Katalog v1 und lokaler Leser; Beispielmanifeste in `plugins/` | Schemas für Aktionen, Fortschritt, Fehler und Versionsverhandlung |
-| M1 | `crates/core`, `crates/rp`, `crates/profile-cli`: lokale Kontoeinrichtung über `rp`, lesende Cloud-Abfragen und Profile im selben Cargo-Workspace. Die Nachbarprojekte liefern die Konfiguration, kein Code wird dort installiert. | Unabhängige Releases, Dienst- und Tunnelprüfung |
+| M0 | `runpod-rs`: gemeinsame Profiltypen, Katalog v1 und lokaler Leser | Schemas für Aktionen, Fortschritt, Fehler und Versionsverhandlung |
+| M1 | `runpod-rs` mit `runpod-core`, `runpod-plugin-api`, `runpod-profile-cli` und `rp`; `runpod-llm` und `runpod-comfyui` binden eine feste Revision ein und liefern eigene Binaries. | Releases und Authentifizierung der privaten Abhängigkeit für CI klären, Dienst- und Tunnelprüfung |
 | M2 | Native Ansicht für die beiden eingebauten Gruppen, Auswahl je Konto und Projekt, explizites Laden. Der eingebaute Leser benötigt keinen Kindprozess. | Externe Manifestregistrierung, Prozessadapter und bestätigte Zuordnung über Ressourcen-IDs |
-| M3–M5 | Workflow für CLI-Archive und Prüfsummen vorhanden | Schreibende Abläufe, Parität, native Pakete auf allen Zielplattformen prüfen |
+| M3–M5 | Geplant | Schreibende Abläufe, Parität, native Pakete auf allen Zielplattformen prüfen |
 
-Das Cargo-Workspace ist der gemeinsame Quellstand für die erste Version. Die drei Binaries können unabhängig voneinander kopiert und ausgeführt werden. Die Beispielmanifeste beschreiben die spätere Paketstruktur und lösen noch keine Programmausführung aus.
+Die gemeinsamen Bibliotheken liegen in `reglev/runpod-rs`. Das Cockpit und die Projekt-Repositories hängen über Git-Revisionen davon ab; lokal ist kein gemeinsamer Workspace nötig. Die Manifests in `runpod-llm` und `runpod-comfyui` beschreiben die spätere Paketstruktur und lösen noch keine Programmausführung aus. Die Repositories sind privat; CI und andere Rechner benötigen deshalb Zugriff auf `runpod-rs`.
+
+## Architekturprinzip: `runpodctl` ergänzen
+
+Für allgemeine Infrastrukturaufgaben bleibt die [offizielle CLI `runpodctl`](https://github.com/runpod/runpodctl) die erste Wahl. Vor jeder größeren Erweiterung prüfen wir, welche Funktionen Runpod bereits anbietet. Eigene Befehle lohnen sich vor allem für projektübergreifende Abläufe wie verifizierte Migrationen oder die Diagnose eines fehlgeschlagenen Modellstarts.
+
+Cockpit und Profil-CLIs greifen über `runpod-core` direkt auf die API zu. Dadurch laufen sie eigenständig. Wir streben keine vollständige Nachbildung der offiziellen CLI an. Die gemeinsamen Pakete liegen im Repository `reglev/runpod-rs`; die Projekt-Repositories verwenden eine feste Revision daraus.
 
 ## Verbindliches Ziel: native Rust-CLIs ab M1
 
@@ -35,16 +41,16 @@ Jedes Projekt liefert eine eigenständig installierbare CLI und ein kleines `run
 | `runpod-llm` | Eigene CLI, LLM-Profile, Strata, llama.cpp, vLLM, Ollama, Modellstatus, Tunnel und bestätigter Engine-Wechsel. |
 | `runpod-comfyui` | Eigene CLI, ComfyUI-Profile, Dienstbereitschaft, später Batch und Resume. |
 | Cockpit | Add-ons registrieren, Konto und Profil auswählen, Aktionen prüfen und bestätigen, Fortschritt anzeigen, Ressourcen gruppenübergreifend zuordnen. Allgemeine Pod- und Volume-Verwaltung bleibt im Basisprogramm. |
-| Optionale `rp`-CLI | Allgemeine Ressourcenbefehle und Weiterleitung an registrierte Add-ons. Keine Voraussetzung für die Projekt-CLIs. |
+| Optionale `rp`-CLI | Gemeinsame Kontoverwaltung und bestehende Statusabfragen. Neue Befehle nur bei einem konkreten Mehrwert gegenüber `runpodctl`. |
 
-Das Protokoll ist die verbindliche Schnittstelle. Ein gemeinsames Rust-Paket ist eine Wiederverwendungsmöglichkeit, keine Vorgabe für Drittanbieter. Zunächst Spezifikation, JSON-Schemas und Beispieldaten im Cockpit-Repository versionieren und als unabhängiges Release bereitstellen. Projekte testen gegen eine feste Version, ohne benachbarten Checkout.
+Das Protokoll ist die verbindliche Schnittstelle. Ein gemeinsames Rust-Paket ist eine Wiederverwendungsmöglichkeit, keine Vorgabe für Drittanbieter. Der Katalog v1 und seine Schemas liegen in `runpod-rs`. Projekte testen gegen eine feste Revision, ohne benachbarten Checkout.
 
 ## 1. Bestand und Migrationsgrenzen
 
 | Python-Gruppe | Projekt | Quellen und Besonderheiten |
 |---|---|---|
 | LLM Profile | `../runpod-llm` | `conf/*/config.env` und Root-`config.env`; `.active-conf`, Modell- und Tunnelstatus, optionaler In-place-Wechsel. |
-| ComfyUI Profile | `../runpod/comfyui` | `conf/*/config.env`; `.active-conf`, Dienststatus, Batch und Wiederaufnahme. |
+| ComfyUI Profile | `reglev/runpod-comfyui` | `conf/*/config.env`; `.active-conf`, Dienststatus, Batch und Wiederaufnahme. Die frühere Kopie unter `reglev/runpod/comfyui` bleibt als Bestand erhalten. |
 
 Beide Projekte haben bereits `up.sh`, `status.sh` und `down.sh` mit `--conf`. Beide `down.sh` rufen **`pod remove`** auf. Auch Kostenwächter und `--auto-down` können Pods entfernen. `up.sh` kann Ressourcen erstellen und die aktive Konfiguration verändern. Deshalb keine direkte Zuordnung von `down.sh` zu „Stoppen“ und kein ungeprüftes Ausführen von `up.sh` über die GUI.
 
