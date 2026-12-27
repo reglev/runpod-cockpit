@@ -127,8 +127,39 @@ pub(super) fn safe_relative(value: &str) -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
+fn profile_root(source: &Path) -> Result<PathBuf, Error> {
+    let conf = source.join("conf");
+    match fs::symlink_metadata(&conf) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::Invalid),
+        Ok(metadata) if metadata.is_dir() => Ok(source.to_path_buf()),
+        Ok(_) => Err(Error::Invalid),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let example = source.join("example");
+            let example_conf = example.join("conf");
+            match fs::symlink_metadata(&example) {
+                Ok(metadata) if metadata.file_type().is_symlink() => return Err(Error::Invalid),
+                Ok(metadata) if !metadata.is_dir() => return Err(Error::Invalid),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(source.to_path_buf());
+                }
+                Err(_) => return Err(Error::Io),
+            }
+            match fs::symlink_metadata(&example_conf) {
+                Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::Invalid),
+                Ok(metadata) if metadata.is_dir() => Ok(example),
+                Ok(_) => Err(Error::Invalid),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(source.to_path_buf()),
+                Err(_) => Err(Error::Io),
+            }
+        }
+        Err(_) => Err(Error::Io),
+    }
+}
+
 fn build_plan(source: &Path, kind: Kind) -> Result<Plan, Error> {
-    let catalog = catalog(source, kind).map_err(|_| Error::Invalid)?;
+    let profile_root = profile_root(source)?;
+    let catalog = catalog(&profile_root, kind).map_err(|_| Error::Invalid)?;
     if catalog.profiles.is_empty() {
         return Err(Error::Invalid);
     }
@@ -171,7 +202,7 @@ fn build_plan(source: &Path, kind: Kind) -> Result<Plan, Error> {
         plan.add_file(&template, PathBuf::from(name))?;
     }
 
-    let conf = source.join("conf");
+    let conf = profile_root.join("conf");
     match fs::symlink_metadata(&conf) {
         Ok(metadata) if metadata.file_type().is_symlink() => return Err(Error::Invalid),
         Ok(metadata) if metadata.is_dir() => ensure_no_symlinks(&conf)?,
@@ -942,6 +973,31 @@ mod tests {
             "{\"workflow\": \"unicode\"}\n"
         );
         assert!(!destination.join("conf/4090/batches").exists());
+    }
+
+    #[test]
+    fn copies_profiles_from_example_conf_layout() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("workspace");
+        comfy_fixture(&source);
+        fs::create_dir_all(source.join("example")).unwrap();
+        fs::rename(source.join("conf"), source.join("example/conf")).unwrap();
+
+        install(&source, &destination, Kind::Comfyui).unwrap();
+        let expected: BTreeSet<String> = [
+            MANIFEST,
+            "conf/4090/config.env",
+            "conf/4090/models.txt",
+            "conf/4090/workflows/h3.json",
+            "conf/4090/workflows/sub/中文 图像.json",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(all_files(&destination), expected);
+        let profiles = catalog(&destination, Kind::Comfyui).unwrap();
+        assert!(profiles.profiles.iter().any(|profile| profile.id == "4090"));
     }
 
     #[test]
