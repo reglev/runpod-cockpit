@@ -335,3 +335,52 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
         }
     }
 }
+
+#[test]
+fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection() {
+    for language in Language::ALL {
+        for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
+            let case = format!("{language:?} {}x{}", size.width, size.height);
+            let mut app = profiles_app(language);
+            let labels = language.labels();
+            app.live.profiles.running = Some(Running {
+                token: Arc::new(()),
+                cancel: Arc::new(AtomicBool::new(false)),
+                action: Action::Status,
+                kind: Kind::Llm,
+                quiet: true,
+                attempt: 1,
+                stage: Stage::Preparing,
+                started: Instant::now(),
+                output: VecDeque::new(),
+                cancelling: false,
+            });
+            assert!(app.live.profiles.status.is_none());
+
+            assert_text_visible(&app, size, labels.profile_status_checking, &case);
+            let mut ui = screen(&app, size);
+            assert!(
+                ui.find(labels.profile_stage_preparing).is_err(),
+                "{case}: preparing stage must stay hidden during a status check"
+            );
+
+            let profile_label = ui
+                .find(labels.profile)
+                .unwrap_or_else(|error| panic!("{case}: profile label not found: {error:?}"));
+            let engine_badge = ui
+                .find("llm")
+                .unwrap_or_else(|error| panic!("{case}: engine badge not found: {error:?}"));
+            let profile_label = profile_label.bounds();
+            let engine_badge = engine_badge.bounds();
+            let pick_left = profile_label.x + profile_label.width + 6.0;
+            let pick_right = engine_badge.x - 9.0 - 6.0;
+            assert!(
+                pick_right > pick_left,
+                "{case}: profile picker has no visible width"
+            );
+            // The selected profile remains rendered as a picker while a quiet
+            // status check is running; the switch itself is covered by the
+            // Browser state tests without coordinate-based popup simulation.
+        }
+    }
+}

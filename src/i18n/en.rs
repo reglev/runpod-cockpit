@@ -255,6 +255,7 @@ pub(super) static LABELS: Labels = Labels {
     profile_auto: "Check status every 15 s",
     profile_check: "Check status",
     profile_status_unknown: "Status not checked yet",
+    profile_status_checking: "Checking status…",
     profile_status_error: "Status could not be checked",
     profile_volume_ready: "Volume ready",
     profile_volume_full: "Volume full",

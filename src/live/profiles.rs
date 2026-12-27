@@ -3,7 +3,10 @@
 pub(crate) mod actions;
 use super::{Event, Msg};
 use crate::settings;
-use actions::{Action, Failure, Outcome, ProfileStatus, Running, Stage};
+use actions::{
+    Action, Failure, Outcome, PodState, ProfileStatus, Running, Stage, TotalState, TunnelState,
+    VolumeState,
+};
 use iced::Task;
 use runpod_cockpit::runpod::Snapshot;
 use runpod_plugin_api::{Catalog, Kind, Profile, catalog};
@@ -297,6 +300,71 @@ impl Browser {
         self.log_profile = None;
     }
 
+    fn cancel_status_check(&mut self) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.action == Action::Status)
+        {
+            self.running.take();
+            self.retry_wait = None;
+            self.percent = None;
+            self.log_action = None;
+            self.log_profile = None;
+        }
+    }
+
+    pub fn activity(&self) -> crate::design::Activity {
+        use crate::design::Activity;
+        if let Some(run) = &self.running
+            && run.action != Action::Status
+        {
+            return if run.stage == Stage::Error {
+                Activity::Error
+            } else if run.cancelling {
+                Activity::Warning
+            } else {
+                Activity::Starting
+            };
+        }
+        if self.current().failed
+            || self.status_error.is_some()
+            || self
+                .outcome
+                .is_some_and(|(action, result)| action != Action::Status && result.is_err())
+        {
+            return Activity::Error;
+        }
+        if self.conflict.is_some() {
+            return Activity::Other;
+        }
+        if let Some(report) = self.status {
+            return match (report.volume, report.pod, report.tunnel, report.total) {
+                (VolumeState::Full, ..) => Activity::Warning,
+                (_, PodState::Starting, ..) => Activity::Starting,
+                (_, PodState::Stopped, ..) => Activity::Idle,
+                (_, PodState::RunningUnresponsive, ..) => Activity::Warning,
+                (_, _, TunnelState::Missing, _) => Activity::Warning,
+                (_, _, _, TotalState::Ready) => Activity::Ready,
+                (_, _, _, TotalState::NotReady) => Activity::Warning,
+                _ => Activity::Idle,
+            };
+        }
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|run| run.action == Action::Status)
+        {
+            Activity::Starting
+        } else if self.renamed.is_some() {
+            Activity::Ready
+        } else if self.pending.is_some() {
+            Activity::Warning
+        } else {
+            Activity::Idle
+        }
+    }
+
     fn selected_context(&self) -> Option<(Kind, Profile, PathBuf)> {
         let group = self.current();
         let profile = group.selected()?.clone();
@@ -379,12 +447,19 @@ impl Browser {
     }
 
     fn request_start(&mut self, action: Action, snapshot: Option<&Snapshot>) -> Task<Message> {
-        if self.running.is_some() || self.pending.is_some() || self.renaming.is_some() {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|run| run.action != Action::Status)
+            || self.pending.is_some()
+            || self.renaming.is_some()
+        {
             return Task::none();
         }
         let Some((_, profile, _)) = self.selected_context() else {
             return Task::none();
         };
+        self.cancel_status_check();
         if action != Action::Stop
             && let Some(conflict) = find_conflict(
                 &profile,
@@ -436,9 +511,13 @@ impl Browser {
         let Some(account) = self.account.clone() else {
             return Task::none();
         };
-        let busy = self.running.is_some();
+        let busy = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.action != Action::Status);
         match message {
             Message::Group(k) if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                self.cancel_status_check();
                 self.kind = k;
                 self.trusted = false;
                 self.invalidate_status();
@@ -447,6 +526,7 @@ impl Browser {
             }
             Message::Group(_) => return Task::none(),
             Message::Root(root) if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                self.cancel_status_check();
                 let kind = self.kind;
                 self.trusted = false;
                 *self.group(kind) = Group {
@@ -460,6 +540,7 @@ impl Browser {
             }
             Message::Root(_) => return Task::none(),
             Message::Load if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                self.cancel_status_check();
                 let kind = self.kind;
                 let root_text = self.current().selection.root.clone();
                 if root_text.is_empty() || self.current().loading.is_some() {
@@ -507,6 +588,7 @@ impl Browser {
                 self.save_selection(&account);
             }
             Message::Select(id) if !busy && self.pending.is_none() && self.renaming.is_none() => {
+                self.cancel_status_check();
                 if !self
                     .current()
                     .data
@@ -601,6 +683,7 @@ impl Browser {
                 return Task::none();
             }
             Message::SelectActive => {
+                self.cancel_status_check();
                 if let Some(profile) = self.conflict.take().and_then(|conflict| conflict.profile) {
                     self.current_selection().id = Some(profile);
                     self.save_selection(&account);
@@ -621,6 +704,7 @@ impl Browser {
             }
             Message::InPlace => return Task::none(),
             Message::RenameStart if !busy && self.pending.is_none() => {
+                self.cancel_status_check();
                 let Some(id) = self.current().selected().map(|profile| profile.id.clone()) else {
                     return Task::none();
                 };
@@ -1036,5 +1120,129 @@ mod tests {
             })
         );
         assert_eq!(browser.outcome, Some((Action::Status, Ok(()))));
+    }
+
+    #[test]
+    fn select_during_status_check_cancels_run_switches_profile_and_ignores_stale_finish() {
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![
+                profile("prod", "pod-prod", "shared"),
+                profile("archive", "pod-archive", "shared"),
+            ],
+            "prod",
+        );
+        let mut status_run = running(Action::Status);
+        status_run.output.push_back("Gesamtstatus: BEREIT".into());
+        let old_token = status_run.token.clone();
+        browser.running = Some(status_run);
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Ready,
+            total: TotalState::Ready,
+        });
+        browser.status_checked = Some(Instant::now());
+        browser.outcome = Some((Action::Status, Ok(())));
+        browser.logs.push_back("synthetic status output".into());
+        browser.log_action = Some(Action::Status);
+        browser.log_profile = Some("prod".into());
+
+        let task = browser.update(Message::Select("archive".into()), None);
+        assert_eq!(task.units(), 0);
+        assert_eq!(browser.current().selection.id.as_deref(), Some("archive"));
+        assert!(browser.running.is_none());
+        assert_eq!(browser.status, None);
+        assert_eq!(browser.status_error, None);
+        assert_eq!(browser.status_checked, None);
+        assert_eq!(browser.outcome, None);
+        assert!(browser.logs.is_empty());
+        assert_eq!(browser.log_action, None);
+        assert_eq!(browser.log_profile, None);
+
+        let _ = browser.update(Message::Finished(old_token, Ok(())), None);
+        assert_eq!(browser.current().selection.id.as_deref(), Some("archive"));
+        assert!(browser.running.is_none());
+        assert_eq!(browser.status, None);
+        assert_eq!(browser.status_error, None);
+        assert_eq!(browser.status_checked, None);
+        assert_eq!(browser.outcome, None);
+    }
+
+    #[test]
+    fn activity_maps_ready_warning_idle_starting_and_failed_states() {
+        use crate::design::Activity;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Ready,
+            total: TotalState::Ready,
+        });
+        assert!(
+            browser.activity() == Activity::Ready,
+            "ready profile should map to Ready"
+        );
+
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Missing,
+            total: TotalState::NotReady,
+        });
+        assert!(
+            browser.activity() == Activity::Warning,
+            "missing tunnel should map to Warning"
+        );
+
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::RunningUnresponsive,
+            tunnel: TunnelState::Ready,
+            total: TotalState::NotReady,
+        });
+        assert!(
+            browser.activity() == Activity::Warning,
+            "unresponsive pod should map to Warning"
+        );
+
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Stopped,
+            tunnel: TunnelState::NotRequired,
+            total: TotalState::NotReady,
+        });
+        assert!(
+            browser.activity() == Activity::Idle,
+            "stopped pod should map to Idle"
+        );
+
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Ready,
+            total: TotalState::Ready,
+        });
+        browser.running = Some(running(Action::Start));
+        assert!(
+            browser.activity() == Activity::Starting,
+            "running non-status Start should map to Starting"
+        );
+        browser.running = None;
+
+        browser.status = None;
+        browser.current_mut().failed = true;
+        assert!(
+            browser.activity() == Activity::Error,
+            "failed current group should map to Error"
+        );
     }
 }

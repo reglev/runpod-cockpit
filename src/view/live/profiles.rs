@@ -38,8 +38,12 @@ fn title(l: &Labels, action: Action) -> &'static str {
 }
 
 fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
+    let checking = b
+        .running
+        .as_ref()
+        .is_some_and(|run| run.action == Action::Status);
     if let Some(run) = &b.running
-        && (!run.quiet || b.status.is_none() && b.outcome.is_none())
+        && !checking
     {
         if run.cancelling {
             return (l.profile_stopping.into(), GOLD);
@@ -69,41 +73,39 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
     if let Some(conflict) = &b.conflict {
         return (l.profile_other_active.replace("{pod}", &conflict.pod), GOLD);
     }
-    if let Some((action, Err(err))) = b.outcome
-        && action != Action::Status
-    {
-        return (failure_text(l, err), RED);
-    }
     if let Some(err) = b.status_error {
         return (
             format!("{} · {}", l.profile_status_error, failure_text(l, err)),
             RED,
         );
     }
+    if let Some(report) = b.status {
+        let (label, color) = match (report.volume, report.pod, report.tunnel, report.total) {
+            (VolumeState::Full, ..) => (l.profile_volume_full, RED),
+            (_, PodState::Starting, ..) => (l.profile_pod_starting, accent),
+            (_, PodState::Stopped, ..) => (l.profile_pod_stopped, MUTED),
+            (_, PodState::RunningUnresponsive, ..) => (l.profile_pod_unresponsive, GOLD),
+            (_, _, TunnelState::Missing, _) => (l.no_tunnel, GOLD),
+            (_, _, TunnelState::Ready, TotalState::Ready) => (l.tunnel_ready, GREEN),
+            (_, _, TunnelState::NotRequired, TotalState::Ready) => (l.server_ready, GREEN),
+            (_, _, _, TotalState::Ready) => (l.profile_total_ready, GREEN),
+            (_, _, _, TotalState::NotReady) => (l.profile_total_not_ready, GOLD),
+            _ => (l.profile_status_unknown, MUTED),
+        };
+        return (label.into(), color);
+    }
+    if checking {
+        return (l.profile_status_checking.into(), MUTED);
+    }
+    if let Some((action, Err(err))) = b.outcome
+        && action != Action::Status
+    {
+        return (failure_text(l, err), RED);
+    }
     if let Some(id) = &b.renamed {
         return (l.profile_renamed.replace("{name}", id), GREEN);
     }
-    let Some(report) = b.status else {
-        if b.outcome
-            .is_some_and(|(a, r)| a != Action::Status && r.is_ok())
-        {
-            return (l.profile_success.into(), GREEN);
-        }
-        return (l.profile_status_unknown.into(), MUTED);
-    };
-    let (label, color) = match (report.volume, report.pod, report.tunnel, report.total) {
-        (VolumeState::Full, ..) => (l.profile_volume_full, RED),
-        (_, PodState::Starting, ..) => (l.profile_pod_starting, accent),
-        (_, PodState::Stopped, ..) => (l.profile_pod_stopped, MUTED),
-        (_, PodState::RunningUnresponsive, ..) => (l.profile_pod_unresponsive, GOLD),
-        (_, _, TunnelState::Missing, _) => (l.no_tunnel, GOLD),
-        (_, _, TunnelState::Ready, TotalState::Ready) => (l.tunnel_ready, GREEN),
-        (_, _, TunnelState::NotRequired, TotalState::Ready) => (l.server_ready, GREEN),
-        (_, _, _, TotalState::Ready) => (l.profile_total_ready, GREEN),
-        (_, _, _, TotalState::NotReady) => (l.profile_total_not_ready, GOLD),
-        _ => (l.profile_status_unknown, MUTED),
-    };
-    (label.into(), color)
+    (l.profile_status_unknown.into(), MUTED)
 }
 
 // Long profile names and diagnostics must never change the toolbar height.
@@ -134,6 +136,7 @@ impl App {
         let (message, ink) = summary(b, l, self.design.colors().accent);
         let mut bar = row![text("●").color(ink)].spacing(10).align_y(Center);
         if let Some(run) = &b.running
+            && run.action != Action::Status
             && !run.quiet
         {
             bar = bar.push(text(title(l, run.action)).size(15));
@@ -150,30 +153,33 @@ impl App {
             .width(Fill),
         );
         if let Some(run) = &b.running {
-            if run.quiet {
-                bar = bar.push(text(l.working).size(13).color(MUTED));
-            }
-            if run.action.retryable() && b.retry_wait.is_none() {
+            if run.action == Action::Status {
+                if b.status.is_some() {
+                    bar = bar.push(text(l.profile_status_checking).size(13).color(MUTED));
+                }
+            } else if !run.quiet {
+                if run.action.retryable() && b.retry_wait.is_none() {
+                    bar = bar.push(
+                        text(
+                            l.profile_attempt
+                                .replace("{attempt}", &run.attempt.to_string()),
+                        )
+                        .size(13),
+                    );
+                }
+                if let Some(percent) = b.percent {
+                    bar = bar
+                        .push(progress_bar(0.0..=100., percent as f32).length(90).girth(6))
+                        .push(text(format!("{percent}%")).size(14));
+                }
                 bar = bar.push(
                     text(
-                        l.profile_attempt
-                            .replace("{attempt}", &run.attempt.to_string()),
+                        l.profile_elapsed
+                            .replace("{seconds}", &run.elapsed().to_string()),
                     )
-                    .size(13),
+                    .size(14),
                 );
             }
-            if let Some(percent) = b.percent {
-                bar = bar
-                    .push(progress_bar(0.0..=100., percent as f32).length(90).girth(6))
-                    .push(text(format!("{percent}%")).size(14));
-            }
-            bar = bar.push(
-                text(
-                    l.profile_elapsed
-                        .replace("{seconds}", &run.elapsed().to_string()),
-                )
-                .size(14),
-            );
         } else if let Some(other) = &b.conflict {
             if other.profile.is_some() {
                 bar = bar.push(btn(l.show_active, Some(msg(Message::SelectActive))));
@@ -215,7 +221,17 @@ impl App {
         let l = self.language.labels();
         let colors = self.design.colors();
         let loading = group.loading.is_some();
-        let locked = b.running.is_some() || b.pending.is_some() || b.renaming.is_some() || loading;
+        let checking = b
+            .running
+            .as_ref()
+            .is_some_and(|run| run.action == Action::Status);
+        let locked = b
+            .running
+            .as_ref()
+            .is_some_and(|run| run.action != Action::Status)
+            || b.pending.is_some()
+            || b.renaming.is_some()
+            || loading;
         let mut groups = row![].spacing(6).align_y(Center);
         for (kind, label) in [(Kind::Llm, l.llm), (Kind::Comfyui, l.comfy)] {
             let button = btn(label, (!locked).then(|| msg(Message::Group(kind))));
@@ -277,7 +293,10 @@ impl App {
             .is_some_and(|r| r.total == TotalState::Ready || r.pod == PodState::Starting);
         let mut actions = row![
             btn(l.start, (!locked && !ready).then(|| msg(Message::Start))).style(primary),
-            btn(l.profile_check, (!locked).then(|| msg(Message::Check))),
+            btn(
+                if checking { l.working } else { l.profile_check },
+                (!locked && !checking).then(|| msg(Message::Check)),
+            ),
             btn(
                 l.remove_pod,
                 (!locked && profile.pod_name.is_some()).then(|| msg(Message::Stop))
@@ -287,7 +306,9 @@ impl App {
         ]
         .align_y(Center)
         .spacing(6);
-        if let Some(run) = &b.running {
+        if let Some(run) = &b.running
+            && run.action != Action::Status
+        {
             actions = actions.push(
                 btn(
                     if run.cancelling {
@@ -361,7 +382,16 @@ impl App {
             details = details.push(single(l.profile_local, MUTED, 13));
         }
         let mut log_header = row![text(l.log).size(17).width(Fill)].align_y(Center);
-        if let Some(action) = b.log_action {
+        if let Some((action, result)) = b.outcome
+            && b.running.is_none()
+            && action != Action::Status
+        {
+            let (message, ink) = match result {
+                Ok(()) => (l.profile_success.to_owned(), GREEN),
+                Err(error) => (failure_text(l, error), RED),
+            };
+            log_header = log_header.push(text(message).size(13).color(ink));
+        } else if let Some(action) = b.log_action {
             log_header = log_header.push(text(title(l, action)).size(13).color(MUTED));
         }
         let output = if b.logs.is_empty() {

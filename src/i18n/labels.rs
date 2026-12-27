@@ -254,6 +254,7 @@ pub struct Labels {
     pub profile_auto: &'static str,
     pub profile_check: &'static str,
     pub profile_status_unknown: &'static str,
+    pub profile_status_checking: &'static str,
     pub profile_status_error: &'static str,
     pub profile_volume_ready: &'static str,
     pub profile_volume_full: &'static str,

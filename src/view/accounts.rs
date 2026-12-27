@@ -23,6 +23,10 @@ impl App {
         let labels = self.language.labels();
         let activity = if self.accounts.busy || self.live.busy {
             Activity::Starting
+        } else if self.accounts.screen == crate::accounts::Screen::Dashboard
+            && self.live.tab == crate::live::Tab::Profiles
+        {
+            self.live.profiles.activity()
         } else if live || self.accounts.form.verified.is_some() {
             Activity::Ready
         } else {
