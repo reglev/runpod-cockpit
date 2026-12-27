@@ -8,20 +8,453 @@ use crate::{
         profiles::{
             Message,
             actions::{
-                Action, Confirm, Failure, PodState, RenameError, Stage, TotalState, TunnelState,
-                VolumeState,
+                Action, Confirm, Failure, PodState, RenameError, Repair, Stage, TotalState,
+                TunnelState, VolumeState,
             },
             msg,
         },
     },
     view::components::{btn, danger},
 };
+use crate::{i18n::Labels, live::profiles::Browser};
 use iced::{
     Alignment::Center,
-    Fill,
-    widget::{checkbox, column, container, pick_list, row, scrollable, text, text_input},
+    Color, Fill, FillPortion, border,
+    widget::{
+        center, checkbox, column, container, opaque, pick_list, progress_bar, row, scrollable,
+        stack, text, text_input, tooltip,
+    },
 };
 use runpod_plugin_api::Kind;
+
+fn title(l: &Labels, action: Action) -> &'static str {
+    match action {
+        Action::Status => l.profile_check,
+        Action::Start => l.start,
+        Action::Stop => l.remove_pod,
+        Action::Tunnel => l.profile_repair_tunnel,
+        Action::Repair => l.fix,
+    }
+}
+
+fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
+    if let Some(run) = &b.running
+        && (!run.quiet || b.status.is_none() && b.outcome.is_none())
+    {
+        if run.cancelling {
+            return (l.profile_stopping.into(), GOLD);
+        }
+        if let Some((attempt, deadline)) = b.retry_wait {
+            let seconds = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs_f32()
+                .ceil();
+            return (
+                l.profile_retry_wait
+                    .replace("{attempt}", &attempt.to_string())
+                    .replace("{delay}", &seconds.to_string()),
+                GOLD,
+            );
+        }
+        let color = if run.stage == Stage::Error {
+            RED
+        } else {
+            accent
+        };
+        return (stage_text(l, run.stage).into(), color);
+    }
+    if b.current().failed {
+        return (l.profile_read_error.into(), RED);
+    }
+    if let Some(conflict) = &b.conflict {
+        return (l.profile_other_active.replace("{pod}", &conflict.pod), GOLD);
+    }
+    if let Some((action, Err(err))) = b.outcome
+        && action != Action::Status
+    {
+        return (failure_text(l, err), RED);
+    }
+    if let Some(err) = b.status_error {
+        return (
+            format!("{} · {}", l.profile_status_error, failure_text(l, err)),
+            RED,
+        );
+    }
+    if let Some(id) = &b.renamed {
+        return (l.profile_renamed.replace("{name}", id), GREEN);
+    }
+    let Some(report) = b.status else {
+        if b.outcome
+            .is_some_and(|(a, r)| a != Action::Status && r.is_ok())
+        {
+            return (l.profile_success.into(), GREEN);
+        }
+        return (l.profile_status_unknown.into(), MUTED);
+    };
+    let (label, color) = match (report.volume, report.pod, report.tunnel, report.total) {
+        (VolumeState::Full, ..) => (l.profile_volume_full, RED),
+        (_, PodState::Starting, ..) => (l.profile_pod_starting, accent),
+        (_, PodState::Stopped, ..) => (l.profile_pod_stopped, MUTED),
+        (_, PodState::RunningUnresponsive, ..) => (l.profile_pod_unresponsive, GOLD),
+        (_, _, TunnelState::Missing, _) => (l.no_tunnel, GOLD),
+        (_, _, TunnelState::Ready, TotalState::Ready) => (l.tunnel_ready, GREEN),
+        (_, _, TunnelState::NotRequired, TotalState::Ready) => (l.server_ready, GREEN),
+        (_, _, _, TotalState::Ready) => (l.profile_total_ready, GREEN),
+        (_, _, _, TotalState::NotReady) => (l.profile_total_not_ready, GOLD),
+        _ => (l.profile_status_unknown, MUTED),
+    };
+    (label.into(), color)
+}
+
+// Long profile names and diagnostics must never change the toolbar height.
+fn single(value: &str, ink: Color, size: u32) -> Ui<'_> {
+    tooltip(
+        container(
+            text(value)
+                .size(size)
+                .color(ink)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .clip(true)
+        .width(Fill)
+        .height(size + 3),
+        container(text(value).size(14))
+            .max_width(480)
+            .padding(6)
+            .style(container::rounded_box),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+impl App {
+    fn profile_banner(&self) -> Ui<'_> {
+        let b = &self.live.profiles;
+        let l = self.language.labels();
+        let (message, ink) = summary(b, l, self.design.colors().accent);
+        let mut bar = row![text("●").color(ink)].spacing(10).align_y(Center);
+        if let Some(run) = &b.running
+            && !run.quiet
+        {
+            bar = bar.push(text(title(l, run.action)).size(15));
+        }
+        bar = bar.push(
+            container(
+                text(message)
+                    .color(ink)
+                    .size(16)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .clip(true)
+            .height(22)
+            .width(Fill),
+        );
+        if let Some(run) = &b.running {
+            if run.quiet {
+                bar = bar.push(text(l.working).size(13).color(MUTED));
+            }
+            if run.action.retryable() && b.retry_wait.is_none() {
+                bar = bar.push(
+                    text(
+                        l.profile_attempt
+                            .replace("{attempt}", &run.attempt.to_string()),
+                    )
+                    .size(13),
+                );
+            }
+            if let Some(percent) = b.percent {
+                bar = bar
+                    .push(progress_bar(0.0..=100., percent as f32).length(90).girth(6))
+                    .push(text(format!("{percent}%")).size(14));
+            }
+            bar = bar.push(
+                text(
+                    l.profile_elapsed
+                        .replace("{seconds}", &run.elapsed().to_string()),
+                )
+                .size(14),
+            );
+        } else if let Some(other) = &b.conflict {
+            if other.profile.is_some() {
+                bar = bar.push(btn(l.show_active, Some(msg(Message::SelectActive))));
+            }
+            if other.inplace {
+                bar = bar.push(
+                    btn(l.profile_inplace_switch, Some(msg(Message::InPlace))).style(primary),
+                );
+            }
+        } else if let Some(status) = b.status {
+            let repair = match status.repair() {
+                Repair::None => None,
+                Repair::Volume => Some((l.open_volumes, Msg::Live(LiveEvent::Tab(Tab::Volumes)))),
+                Repair::Tunnel => Some((l.profile_repair_tunnel, msg(Message::Repair))),
+                Repair::Start if status.pod == PodState::RunningUnresponsive => {
+                    Some((l.fix, msg(Message::Repair)))
+                }
+                Repair::Start => None,
+            };
+            if let Some((label, action)) = repair {
+                bar = bar.push(btn(label, Some(action)).style(primary));
+            }
+        }
+        container(bar)
+            .padding([0, 10])
+            .center_y(44)
+            .width(Fill)
+            .style(move |_| {
+                container::Style::default()
+                    .background(ink.scale_alpha(0.11))
+                    .border(border::rounded(8))
+            })
+            .into()
+    }
+
+    pub(super) fn live_profiles(&self) -> Ui<'_> {
+        let b = &self.live.profiles;
+        let group = b.current();
+        let l = self.language.labels();
+        let colors = self.design.colors();
+        let loading = group.loading.is_some();
+        let locked = b.running.is_some() || b.pending.is_some() || b.renaming.is_some() || loading;
+        let mut groups = row![].spacing(6).align_y(Center);
+        for (kind, label) in [(Kind::Llm, l.llm), (Kind::Comfyui, l.comfy)] {
+            let button = btn(label, (!locked).then(|| msg(Message::Group(kind))));
+            groups = groups.push(if b.kind == kind {
+                button.style(primary)
+            } else {
+                button
+            });
+        }
+        let root = &group.selection.root;
+        let mut path = text_input(l.project_root, root).size(14).padding(7);
+        if !locked {
+            path = path
+                .on_input(|v| msg(Message::Root(v)))
+                .on_submit(msg(Message::Load));
+        }
+        let directory = row![
+            text(l.project_root).size(14).color(MUTED),
+            path,
+            btn(
+                if loading { l.working } else { l.reload },
+                (!locked && !root.is_empty()).then(|| msg(Message::Load))
+            )
+        ]
+        .align_y(Center)
+        .spacing(8);
+        let Some(profile) = group.selected() else {
+            let mut setup = column![groups, directory].spacing(12);
+            if group.failed {
+                setup = setup.push(text(l.profile_read_error).color(RED));
+            } else if group.data.is_some() {
+                setup = setup.push(text(l.empty).color(MUTED));
+            }
+            return panel(colors, setup).width(Fill).into();
+        };
+        let ids = group
+            .data
+            .iter()
+            .flat_map(|c| c.profiles.iter().map(|p| p.id.clone()))
+            .collect::<Vec<_>>();
+        groups = groups.push(text(l.profile).size(14).color(MUTED));
+        if locked {
+            groups = groups.push(single(&profile.id, colors.accent, 16));
+        } else {
+            groups = groups.push(
+                pick_list(ids, Some(profile.id.clone()), |id| msg(Message::Select(id)))
+                    .width(Fill)
+                    .text_size(15),
+            );
+        }
+        groups = groups
+            .push(super::badge(&profile.engine, colors.accent))
+            .push(btn(
+                l.rename,
+                (!locked && profile.id != "@root").then(|| msg(Message::RenameStart)),
+            ));
+        let ready = b
+            .status
+            .is_some_and(|r| r.total == TotalState::Ready || r.pod == PodState::Starting);
+        let mut actions = row![
+            btn(l.start, (!locked && !ready).then(|| msg(Message::Start))).style(primary),
+            btn(l.profile_check, (!locked).then(|| msg(Message::Check))),
+            btn(
+                l.remove_pod,
+                (!locked && profile.pod_name.is_some()).then(|| msg(Message::Stop))
+            )
+            .style(danger),
+            iced::widget::space::horizontal(),
+        ]
+        .align_y(Center)
+        .spacing(6);
+        if let Some(run) = &b.running {
+            actions = actions.push(
+                btn(
+                    if run.cancelling {
+                        l.profile_stopping
+                    } else {
+                        l.cancel
+                    },
+                    (!run.cancelling).then(|| msg(Message::Cancel)),
+                )
+                .style(danger),
+            );
+        }
+        let options = row![
+            checkbox(b.auto)
+                .label(l.profile_auto)
+                .text_size(14)
+                .on_toggle(|v| msg(Message::Auto(v))),
+            checkbox(b.retry)
+                .label(l.profile_retry)
+                .text_size(14)
+                .on_toggle(|v| msg(Message::Retry(v))),
+            pick_list([15, 30, 60, 120, 300], Some(b.delay), |v| msg(
+                Message::Delay(v)
+            ))
+            .text_size(14)
+            .padding(4),
+            text(l.seconds).size(14).color(MUTED)
+        ]
+        .spacing(10)
+        .align_y(Center);
+        let controls =
+            column![groups, directory, self.profile_banner(), actions, options].spacing(7);
+        let mut details = column![text(l.system).size(15)].spacing(2);
+        for (label, value) in [
+            ("Pod", &profile.pod_name),
+            (l.volume, &profile.volume_name),
+            ("GPU", &profile.gpu),
+            (l.location, &profile.location),
+        ] {
+            details = details.push(row![
+                text(label).size(13).width(82).color(MUTED),
+                single(value.as_deref().unwrap_or("—"), crate::design::INK, 13)
+            ]);
+        }
+        if let Some(r) = b.status {
+            let volume = match r.volume {
+                VolumeState::Ready => (l.profile_volume_ready, GREEN),
+                VolumeState::Full => (l.profile_volume_full, RED),
+                VolumeState::Unknown => (l.profile_status_unknown, MUTED),
+            };
+            let pod = match r.pod {
+                PodState::Ready => (l.profile_pod_ready, GREEN),
+                PodState::Starting => (l.profile_pod_starting, GOLD),
+                PodState::RunningUnresponsive => (l.profile_pod_unresponsive, GOLD),
+                PodState::Stopped => (l.profile_pod_stopped, MUTED),
+                PodState::Unknown => (l.profile_status_unknown, MUTED),
+            };
+            let tunnel = match r.tunnel {
+                TunnelState::Ready => (l.profile_tunnel_ready, GREEN),
+                TunnelState::Missing => (l.profile_tunnel_missing, GOLD),
+                TunnelState::NotRequired => (l.profile_tunnel_not_required, MUTED),
+                TunnelState::Unknown => (l.profile_status_unknown, MUTED),
+            };
+            for (label, ink) in [volume, pod, tunnel] {
+                details = details.push(single(label, ink, 13));
+            }
+            if r.volume == VolumeState::Full {
+                details = details.push(single(l.profile_volume_help, GOLD, 13));
+            }
+        } else {
+            details = details.push(single(l.profile_local, MUTED, 13));
+        }
+        let mut log_header = row![text(l.log).size(17).width(Fill)].align_y(Center);
+        if let Some(action) = b.log_action {
+            log_header = log_header.push(text(title(l, action)).size(13).color(MUTED));
+        }
+        let output = if b.logs.is_empty() {
+            l.empty.to_owned()
+        } else {
+            b.logs.iter().cloned().collect::<Vec<_>>().join("\n")
+        };
+        let log = scrollable(
+            text(output)
+                .font(iced::Font::MONOSPACE)
+                .size(13)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .anchor_bottom()
+        .width(Fill)
+        .height(Fill);
+        let panes = row![
+            panel(colors, details)
+                .padding(9)
+                .width(FillPortion(2))
+                .height(Fill)
+                .clip(true),
+            panel(colors, column![log_header, log].spacing(6))
+                .padding(9)
+                .width(FillPortion(3))
+                .height(Fill)
+        ]
+        .spacing(10)
+        .height(Fill);
+        let body = column![panel(colors, controls).padding(8).width(Fill), panes]
+            .spacing(9)
+            .height(Fill);
+        let dialog = if let Some(confirm) = &b.pending {
+            let (question, warning) = match confirm {
+                Confirm::Start => (l.profile_start_question, l.profile_start_warning),
+                Confirm::Repair => (l.profile_repair_question, l.profile_repair_warning),
+                Confirm::Stop => (l.profile_stop_question, l.profile_stop_warning),
+                Confirm::InPlace => (l.profile_inplace_question, l.profile_inplace_warning),
+            };
+            let submit = btn(l.confirm, Some(msg(Message::Confirm)));
+            column![
+                text(question).size(20),
+                text(&profile.id).color(colors.accent),
+                text(warning).color(GOLD),
+                row![
+                    btn(l.cancel, Some(msg(Message::Dismiss))),
+                    if *confirm == Confirm::Stop {
+                        submit.style(danger)
+                    } else {
+                        submit.style(primary)
+                    }
+                ]
+                .spacing(10)
+            ]
+        } else if let Some(old) = &b.renaming {
+            let mut form = column![
+                text(l.profile_new_name).size(18),
+                text_input(old, &b.rename_value)
+                    .on_input(|v| msg(Message::RenameInput(v)))
+                    .on_submit(msg(Message::RenameConfirm))
+                    .padding(8),
+                text(l.profile_rename_warning.replace("{old}", old).replace(
+                    "{new}",
+                    &b.rename_value.chars().take(64).collect::<String>()
+                ))
+                .size(14)
+                .color(MUTED)
+            ];
+            if let Some(error) = b.rename_error {
+                form = form.push(text(rename_error_text(l, error)).color(RED));
+            }
+            form.push(
+                row![
+                    btn(l.cancel, Some(msg(Message::RenameCancel))),
+                    btn(l.apply, Some(msg(Message::RenameConfirm))).style(primary)
+                ]
+                .spacing(8),
+            )
+        } else {
+            return body.into();
+        };
+        stack![
+            body,
+            opaque(
+                center(panel(colors, dialog.spacing(12)).max_width(520)).style(|_| {
+                    container::Style::default().background(Color::BLACK.scale_alpha(0.76))
+                })
+            )
+        ]
+        .into()
+    }
+}
 
 fn failure_text(labels: &crate::i18n::Labels, failure: Failure) -> String {
     match failure {
@@ -54,411 +487,5 @@ fn stage_text(labels: &crate::i18n::Labels, stage: Stage) -> &'static str {
         Stage::Ready => labels.profile_stage_ready,
         Stage::Stopped => labels.profile_stage_stopped,
         Stage::Error => labels.profile_stage_error,
-    }
-}
-
-impl App {
-    pub(super) fn live_profiles(&self) -> Ui<'_> {
-        let browser = &self.live.profiles;
-        let group = browser.current();
-        let labels = self.language.labels();
-        let colors = self.design.colors();
-        let running = browser.running.is_some();
-        let locked = running || browser.pending.is_some() || browser.renaming.is_some();
-        let mut groups = row![text(labels.group).color(MUTED)]
-            .spacing(10)
-            .align_y(Center);
-        for (kind, title) in [(Kind::Llm, labels.llm), (Kind::Comfyui, labels.comfy)] {
-            let button = btn(title, (!locked).then(|| msg(Message::Group(kind))));
-            groups = groups.push(if browser.kind == kind {
-                button.style(primary)
-            } else {
-                button
-            });
-        }
-        let loading = group.loading.is_some();
-        let root = &group.selection.root;
-        let controls = row![
-            text_input(labels.project_root, root)
-                .on_input(|value| msg(Message::Root(value)))
-                .on_submit(msg(Message::Load))
-                .padding(10),
-            btn(
-                if loading {
-                    labels.working
-                } else {
-                    labels.reload
-                },
-                (!loading && !root.is_empty() && !locked).then(|| msg(Message::Load))
-            )
-            .style(primary)
-        ]
-        .spacing(10)
-        .align_y(Center);
-        let mut body = column![
-            groups,
-            text(labels.project_root).size(14).color(MUTED),
-            controls,
-            row![
-                checkbox(browser.auto)
-                    .label(labels.profile_auto)
-                    .on_toggle(|value| msg(Message::Auto(value))),
-                checkbox(browser.retry)
-                    .label(labels.profile_retry)
-                    .on_toggle(|value| msg(Message::Retry(value))),
-                pick_list([15, 30, 60, 120, 300], Some(browser.delay), |delay| msg(
-                    Message::Delay(delay)
-                )),
-                text(labels.seconds).size(14).color(MUTED),
-            ]
-            .spacing(8)
-            .align_y(Center)
-            .wrap()
-        ]
-        .spacing(12);
-        if group.failed {
-            body = body.push(text(labels.profile_read_error).color(GOLD));
-        }
-        if let Some(renamed) = &browser.renamed {
-            body = body.push(
-                text(labels.profile_renamed.replace("{name}", renamed))
-                    .color(GREEN)
-                    .size(15),
-            );
-        }
-        if let Some(data) = &group.data {
-            if data.profiles.is_empty() {
-                body = body.push(text(labels.empty));
-            } else {
-                let ids = data
-                    .profiles
-                    .iter()
-                    .map(|profile| profile.id.clone())
-                    .collect::<Vec<_>>();
-                body = body.push(
-                    row![
-                        text(labels.profile),
-                        pick_list(ids, group.selection.id.clone(), |id| msg(Message::Select(
-                            id
-                        )))
-                    ]
-                    .spacing(12)
-                    .align_y(Center),
-                );
-            }
-        }
-        if let Some(profile) = group.selected() {
-            let mut details = column![text(labels.profile_local).size(14).color(MUTED)].spacing(10);
-            for (title, value) in [
-                (labels.engine, Some(&profile.engine)),
-                ("Pod", profile.pod_name.as_ref()),
-                (labels.volume, profile.volume_name.as_ref()),
-                ("GPU", profile.gpu.as_ref()),
-                (labels.location, profile.location.as_ref()),
-            ] {
-                details = details.push(row![
-                    text(title).width(145).color(MUTED),
-                    text(value.map_or("—", String::as_str)).width(Fill)
-                ]);
-            }
-            body = body.push(panel(colors, details));
-
-            let mut status = column![].spacing(8);
-            if let Some(report) = browser.status {
-                let state_row = |title: &'static str, value: &'static str, ink| {
-                    row![text(title).width(165).color(MUTED), text(value).color(ink)]
-                };
-                let volume = match report.volume {
-                    VolumeState::Ready => (labels.profile_volume_ready, GREEN),
-                    VolumeState::Full => (labels.profile_volume_full, RED),
-                    VolumeState::Unknown => (labels.profile_status_unknown, MUTED),
-                };
-                let pod = match report.pod {
-                    PodState::Ready => (labels.profile_pod_ready, GREEN),
-                    PodState::Starting => (labels.profile_pod_starting, GOLD),
-                    PodState::RunningUnresponsive => (labels.profile_pod_unresponsive, GOLD),
-                    PodState::Stopped => (labels.profile_pod_stopped, MUTED),
-                    PodState::Unknown => (labels.profile_status_unknown, MUTED),
-                };
-                let tunnel = match report.tunnel {
-                    TunnelState::Ready => (labels.profile_tunnel_ready, GREEN),
-                    TunnelState::Missing => (labels.profile_tunnel_missing, GOLD),
-                    TunnelState::NotRequired => (labels.profile_tunnel_not_required, MUTED),
-                    TunnelState::Unknown => (labels.profile_status_unknown, MUTED),
-                };
-                let total = match report.total {
-                    TotalState::Ready => (labels.profile_total_ready, GREEN),
-                    TotalState::NotReady => (labels.profile_total_not_ready, GOLD),
-                    TotalState::Unknown => (labels.profile_status_unknown, MUTED),
-                };
-                status = status
-                    .push(state_row(labels.volume, volume.0, volume.1))
-                    .push(state_row("Pod", pod.0, pod.1))
-                    .push(state_row("Tunnel", tunnel.0, tunnel.1))
-                    .push(state_row(labels.status, total.0, total.1));
-            } else if let Some(error) = browser.status_error {
-                status = status.push(
-                    text(format!(
-                        "{} · {}",
-                        labels.profile_status_error,
-                        failure_text(labels, error)
-                    ))
-                    .color(GOLD),
-                );
-            } else {
-                status = status.push(
-                    text(
-                        if browser
-                            .running
-                            .as_ref()
-                            .is_some_and(|run| run.action == Action::Status)
-                        {
-                            labels.working
-                        } else {
-                            labels.profile_status_unknown
-                        },
-                    )
-                    .color(MUTED),
-                );
-            }
-            if let Some(conflict) = &browser.conflict {
-                status = status.push(
-                    row![
-                        text(labels.profile_other_active.replace("{pod}", &conflict.pod))
-                            .color(GOLD)
-                            .width(Fill),
-                        btn(
-                            labels.show_active,
-                            conflict
-                                .profile
-                                .as_ref()
-                                .map(|_| msg(Message::SelectActive))
-                        ),
-                        btn(
-                            labels.profile_inplace_switch,
-                            conflict.inplace.then(|| msg(Message::InPlace))
-                        )
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                );
-            }
-            if browser.volume_help {
-                status = status.push(
-                    row![
-                        text(labels.profile_volume_help).color(GOLD).width(Fill),
-                        btn(
-                            labels.open_volumes,
-                            Some(Msg::Live(LiveEvent::Tab(Tab::Volumes)))
-                        )
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                );
-            }
-            body = body.push(panel(colors, status));
-
-            let ready = browser
-                .status
-                .is_some_and(|status| status.total == TotalState::Ready);
-            let mut actions = row![
-                btn(
-                    labels.profile_check,
-                    (!running).then(|| msg(Message::Check))
-                ),
-                btn(
-                    labels.start,
-                    (!locked && !ready).then(|| msg(Message::Start))
-                )
-                .style(primary),
-                btn(
-                    labels.remove_pod,
-                    (!locked && profile.pod_name.is_some()).then(|| msg(Message::Stop))
-                )
-                .style(danger),
-                btn(
-                    labels.rename,
-                    (!locked && profile.id != "@root").then(|| msg(Message::RenameStart))
-                ),
-            ]
-            .spacing(8);
-            if let Some(status) = browser.status
-                && let Some(repair) = match status.repair() {
-                    crate::live::profiles::actions::Repair::None => None,
-                    crate::live::profiles::actions::Repair::Volume => None,
-                    crate::live::profiles::actions::Repair::Tunnel => {
-                        Some((labels.profile_repair_tunnel, Message::Repair))
-                    }
-                    crate::live::profiles::actions::Repair::Start => {
-                        Some((labels.fix, Message::Repair))
-                    }
-                }
-            {
-                actions =
-                    actions.push(btn(repair.0, (!locked).then(|| msg(repair.1))).style(primary));
-            }
-            if let Some(running) = &browser.running {
-                actions = actions.push(btn(
-                    if running.cancelling {
-                        labels.profile_stopping
-                    } else {
-                        labels.cancel
-                    },
-                    (!running.cancelling).then(|| msg(Message::Cancel)),
-                ));
-            }
-            body = body.push(panel(colors, actions.wrap()));
-
-            if let Some(confirm) = &browser.pending {
-                let (question, warning) = match confirm {
-                    Confirm::Start => (labels.profile_start_question, labels.profile_start_warning),
-                    Confirm::Repair => (
-                        labels.profile_repair_question,
-                        labels.profile_repair_warning,
-                    ),
-                    Confirm::Stop => (labels.profile_stop_question, labels.profile_stop_warning),
-                    Confirm::InPlace => (
-                        labels.profile_inplace_question,
-                        labels.profile_inplace_warning,
-                    ),
-                };
-                body = body.push(panel(
-                    colors,
-                    column![
-                        text(question).size(17),
-                        text(warning).color(GOLD).size(14),
-                        row![
-                            btn(labels.confirm, Some(msg(Message::Confirm))).style(primary),
-                            btn(labels.cancel, Some(msg(Message::Dismiss)))
-                        ]
-                        .spacing(8)
-                    ]
-                    .spacing(9),
-                ));
-            }
-            if let Some(old) = &browser.renaming {
-                let mut rename = column![
-                    text(labels.profile_new_name).size(15).color(MUTED),
-                    text_input(old, &browser.rename_value)
-                        .on_input(|value| msg(Message::RenameInput(value)))
-                        .on_submit(msg(Message::RenameConfirm))
-                        .padding(9),
-                    text(
-                        labels
-                            .profile_rename_warning
-                            .replace("{old}", old)
-                            .replace("{new}", browser.rename_value.trim())
-                    )
-                    .size(13)
-                    .color(MUTED)
-                ]
-                .spacing(8);
-                if let Some(error) = browser.rename_error {
-                    rename = rename.push(text(rename_error_text(labels, error)).color(RED));
-                }
-                rename = rename.push(
-                    row![
-                        btn(labels.apply, Some(msg(Message::RenameConfirm))).style(primary),
-                        btn(labels.cancel, Some(msg(Message::RenameCancel)))
-                    ]
-                    .spacing(8),
-                );
-                body = body.push(panel(colors, rename));
-            }
-
-            if let Some((_, result)) = &browser.outcome
-                && result.is_ok()
-            {
-                body = body.push(text(labels.profile_success).color(GREEN).size(15));
-            } else if let Some((action, Err(failure))) = &browser.outcome
-                && *action != Action::Status
-            {
-                body = body.push(text(failure_text(labels, *failure)).color(GOLD));
-            }
-
-            let action_log = browser.running.as_ref().filter(|run| !run.quiet);
-            if action_log.is_some() || browser.log_action.is_some() {
-                let mut job = column![].spacing(8);
-                if let Some(run) = action_log {
-                    job = job.push(
-                        row![
-                            text(stage_text(labels, run.stage)).color(GOLD).width(Fill),
-                            text(
-                                labels
-                                    .profile_elapsed
-                                    .replace("{seconds}", &run.elapsed().to_string())
-                            )
-                            .size(13)
-                            .color(MUTED)
-                        ]
-                        .align_y(Center),
-                    );
-                    if run.attempt > 1 {
-                        job = job.push(
-                            text(
-                                labels
-                                    .profile_attempt
-                                    .replace("{attempt}", &run.attempt.to_string()),
-                            )
-                            .size(13)
-                            .color(MUTED),
-                        );
-                    }
-                    if let Some((attempt, delay)) = browser.retry_wait {
-                        job = job.push(
-                            text(
-                                labels
-                                    .profile_retry_wait
-                                    .replace("{attempt}", &attempt.to_string())
-                                    .replace("{delay}", &delay.to_string()),
-                            )
-                            .size(14)
-                            .color(GOLD),
-                        );
-                    }
-                }
-                let log_title = browser
-                    .log_action
-                    .map(|action| match action {
-                        Action::Status => labels.profile_check,
-                        Action::Start => labels.start,
-                        Action::Repair => labels.fix,
-                        Action::Stop => labels.remove_pod,
-                        Action::Tunnel => labels.profile_repair_tunnel,
-                    })
-                    .unwrap_or(labels.log);
-                job = job.push(
-                    row![
-                        text(labels.log).size(16).width(Fill),
-                        text(log_title).size(13).color(MUTED)
-                    ]
-                    .align_y(Center),
-                );
-                let recent = browser
-                    .logs
-                    .iter()
-                    .skip(browser.logs.len().saturating_sub(220))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let log = if recent.is_empty() {
-                    text(labels.empty).size(13).color(MUTED)
-                } else {
-                    text(recent)
-                        .font(iced::Font::MONOSPACE)
-                        .size(13)
-                        .color(MUTED)
-                };
-                job = job.push(
-                    container(scrollable(log).anchor_bottom())
-                        .max_height(250)
-                        .width(Fill),
-                );
-                body = body.push(panel(colors, job));
-            }
-        }
-        scrollable(panel(colors, body).width(Fill))
-            .height(Fill)
-            .into()
     }
 }

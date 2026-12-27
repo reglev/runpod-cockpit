@@ -1,5 +1,6 @@
 use super::*;
 use accounts::{Event, Screen};
+mod profile_layout;
 mod screenshots;
 use runpod_cockpit::{
     runpod::{Error as ApiError, Identity, Snapshot},

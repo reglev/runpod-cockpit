@@ -92,7 +92,8 @@ pub struct Browser {
     pub conflict: Option<actions::Conflict>,
     pub volume_help: bool,
     pub renamed: Option<String>,
-    pub retry_wait: Option<(u32, u64)>,
+    pub retry_wait: Option<(u32, Instant)>,
+    pub percent: Option<u8>,
     pub auto: bool,
     pub trusted: bool,
     pub retry: bool,
@@ -122,6 +123,7 @@ impl Default for Browser {
             volume_help: false,
             renamed: None,
             retry_wait: None,
+            percent: None,
             auto: true,
             trusted: false,
             retry: true,
@@ -269,6 +271,11 @@ impl Browser {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_mut(&mut self) -> &mut Group {
+        self.group(self.kind)
+    }
+
     fn group(&mut self, kind: Kind) -> &mut Group {
         match kind {
             Kind::Llm => &mut self.llm,
@@ -317,6 +324,7 @@ impl Browser {
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Arc::new(());
         self.trusted = true;
+        self.percent = None;
         self.running = Some(Running {
             token: token.clone(),
             cancel: cancel.clone(),
@@ -335,11 +343,11 @@ impl Browser {
         }
         self.pending = None;
         self.renaming = None;
-        self.conflict = None;
-        self.volume_help = false;
-        self.renamed = None;
         self.retry_wait = None;
         if !quiet {
+            self.conflict = None;
+            self.volume_help = false;
+            self.renamed = None;
             self.logs.clear();
             self.outcome = None;
         }
@@ -406,6 +414,8 @@ impl Browser {
     pub fn due(&self, now: Instant) -> Option<Message> {
         if !self.auto
             || !self.trusted
+            || self.current().loading.is_some()
+            || self.conflict.is_some()
             || self.running.is_some()
             || self.pending.is_some()
             || self.renaming.is_some()
@@ -657,7 +667,10 @@ impl Browser {
                         self.group(kind).failed = false;
                         return load_task(kind, root, token);
                     }
-                    Err(error) => self.rename_error = Some(error),
+                    Err(error) => {
+                        self.renaming = Some(old);
+                        self.rename_error = Some(error);
+                    }
                 }
                 return Task::none();
             }
@@ -669,7 +682,14 @@ impl Browser {
                 if !Arc::ptr_eq(&running.token, &token) {
                     return Task::none();
                 }
+                let previous = running.stage;
                 running.stage.advance(&line);
+                if previous != running.stage {
+                    self.percent = None;
+                }
+                if let Some(percent) = actions::percentage(&line) {
+                    self.percent = Some(percent);
+                }
                 running.output.push_back(line.clone());
                 if running.output.len() > MAX_OUTPUT_LINES {
                     running.output.pop_front();
@@ -688,6 +708,7 @@ impl Browser {
                     && Arc::ptr_eq(&running.token, &token)
                 {
                     running.attempt = attempt;
+                    self.percent = None;
                     running.stage = Stage::Provisioning;
                     self.retry_wait = None;
                 }
@@ -698,17 +719,21 @@ impl Browser {
                     && Arc::ptr_eq(&running.token, &token)
                 {
                     running.stage = Stage::Provisioning;
-                    self.retry_wait = Some((attempt + 1, delay));
+                    self.percent = None;
+                    self.retry_wait =
+                        Some((attempt + 1, Instant::now() + Duration::from_secs(delay)));
                 }
                 return Task::none();
             }
             Message::Finished(token, result) => {
-                let Some(running) = self.running.take() else {
-                    return Task::none();
-                };
-                if !Arc::ptr_eq(&running.token, &token) {
+                if !self
+                    .running
+                    .as_ref()
+                    .is_some_and(|run| Arc::ptr_eq(&run.token, &token))
+                {
                     return Task::none();
                 }
+                let running = self.running.take().expect("matched current job");
                 self.retry_wait = None;
                 if running.action == Action::Status {
                     self.status_checked = Some(Instant::now());

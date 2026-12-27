@@ -6,7 +6,7 @@ use iced::futures::stream;
 use runpod_plugin_api::Kind;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader},
+    io::{BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -86,6 +86,11 @@ impl Stage {
             || text.contains("gestoppt")
         {
             *self = Self::Stopped;
+        } else if text.contains("nicht erreichbar")
+            || text.contains("nicht bereit")
+            || text.contains("(noch) nicht")
+        {
+            *self = Self::Starting;
         } else if text.contains("erfolgreich")
             || text.contains("erreichbar")
             || text.contains("einsatzbereit")
@@ -118,6 +123,39 @@ impl Stage {
         {
             *self = Self::Starting;
         }
+    }
+}
+
+// Only show progress reported by a tool, never a percentage inferred from elapsed time.
+pub fn percentage(line: &str) -> Option<u8> {
+    let (prefix, _) = line.rsplit_once('%')?;
+    let number = prefix
+        .trim_end()
+        .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    let value = number.parse::<f32>().ok()?;
+    (0.0..=100.0).contains(&value).then_some(value as u8)
+}
+
+fn stream_lines(input: impl std::io::Read, tx: std::sync::mpsc::Sender<String>) {
+    // Command-line downloaders often update one line using carriage returns.
+    let mut line = Vec::new();
+    for byte in BufReader::new(input).bytes().map_while(Result::ok) {
+        if matches!(byte, b'\r' | b'\n') {
+            if !line.is_empty()
+                && tx
+                    .send(String::from_utf8_lossy(&line).into_owned())
+                    .is_err()
+            {
+                return;
+            }
+            line.clear();
+        } else if line.len() < 8192 {
+            line.push(byte);
+        }
+    }
+    if !line.is_empty() {
+        let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
     }
 }
 
@@ -264,16 +302,12 @@ fn run_worker(tx: mpsc::UnboundedSender<Message>, job: Job) {
         let err_tx = line_tx.clone();
         let out_reader = thread::spawn(move || {
             if let Some(stdout) = stdout {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    let _ = out_tx.send(line);
-                }
+                stream_lines(stdout, out_tx);
             }
         });
         let err_reader = thread::spawn(move || {
             if let Some(stderr) = stderr {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let _ = err_tx.send(line);
-                }
+                stream_lines(stderr, err_tx);
             }
         });
         drop(line_tx);
@@ -328,22 +362,13 @@ fn run_worker(tx: mpsc::UnboundedSender<Message>, job: Job) {
         }
         if action.retryable() && retry && capacity && attempt < 100 {
             let _ = tx.send(Message::RetryWait(token.clone(), attempt, delay));
-            let mut waited = 0u64;
-            while waited < delay {
+            let deadline = Instant::now() + Duration::from_secs(delay);
+            while Instant::now() < deadline {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send(Message::Finished(token, Err(Failure::Cancelled)));
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
-                waited = waited.saturating_add(100);
-                if delay == 0 {
-                    break;
-                }
-            }
-            let _ = waited;
-            if delay > 0 && cancel.load(Ordering::Relaxed) {
-                let _ = tx.send(Message::Finished(token, Err(Failure::Cancelled)));
-                return;
             }
             attempt += 1;
             continue;
@@ -417,10 +442,18 @@ impl ProfileStatus {
             Repair::None
         } else if self.volume == VolumeState::Full {
             Repair::Volume
-        } else if self.tunnel == TunnelState::Missing {
-            Repair::Tunnel
         } else {
-            Repair::Start
+            match self.pod {
+                PodState::Starting => Repair::None,
+                PodState::Stopped | PodState::RunningUnresponsive => Repair::Start,
+                PodState::Ready | PodState::Unknown => {
+                    if self.tunnel == TunnelState::Missing {
+                        Repair::Tunnel
+                    } else {
+                        Repair::Start
+                    }
+                }
+            }
         }
     }
 }
@@ -757,7 +790,28 @@ mod tests {
             total: TotalState::NotReady,
         };
         assert_eq!(start.repair(), Repair::Start);
+        let no_api = ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::RunningUnresponsive,
+            tunnel: TunnelState::Missing,
+            total: TotalState::NotReady,
+        };
+        assert_eq!(no_api.repair(), Repair::Start);
         assert_eq!(ProfileStatus::default().repair(), Repair::None);
+    }
+
+    #[test]
+    fn progress_survives_carriage_returns_and_negative_readiness() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        stream_lines(&b"Pull 8%\rPull 25.4%\r\nPull 100%"[..], tx);
+        assert_eq!(
+            rx.iter().filter_map(|s| percentage(&s)).collect::<Vec<_>>(),
+            [8, 25, 100]
+        );
+        assert_eq!(percentage("101%"), None);
+        let mut stage = Stage::default();
+        stage.advance("ComfyUI: (noch) nicht erreichbar");
+        assert_ne!(stage, Stage::Ready);
     }
 
     #[test]
