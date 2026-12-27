@@ -27,13 +27,32 @@ use iced::{
 use log::LogEntry;
 use std::time::{Duration, Instant};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn logo() -> image::RgbaImage {
     image::load_from_memory(include_bytes!("../assets/runpod-icon-64.png"))
         .expect("embedded PNG")
         .into_rgba8()
 }
 fn main() -> iced::Result {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ssh-console")) {
+    let arg = std::env::args_os().nth(1);
+    let option = arg.as_deref().and_then(std::ffi::OsStr::to_str);
+    if matches!(option, Some("--version" | "-V" | "--help" | "-h")) {
+        #[cfg(windows)]
+        // SAFETY: attach this GUI process to the invoking terminal for CLI output.
+        unsafe {
+            use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        println!("Runpod Cockpit {VERSION}");
+        if matches!(option, Some("--help" | "-h")) {
+            println!(
+                "Usage: runpod-cockpit [--demo | --version | --help]\n  --demo  Open the offline demo without connecting to Runpod"
+            );
+        }
+        return Ok(());
+    }
+    if option == Some("--ssh-console") {
         let user = std::env::args_os().nth(2).unwrap_or_default();
         let identity = std::env::args_os()
             .nth(3)
@@ -42,18 +61,23 @@ fn main() -> iced::Result {
         return Ok(());
     }
     let img = logo();
-    iced::application(App::new, App::update, App::view)
-        .title("Runpod Cockpit")
-        .window(window::Settings {
-            size: Size::new(1180., 820.),
-            min_size: Some(Size::new(860., 640.)),
-            icon: window::icon::from_rgba(img.to_vec(), img.width(), img.height()).ok(),
-            ..Default::default()
-        })
-        .theme(|app: &App| app.design.theme())
-        .default_font(iced::Font::with_name("Fira Sans"))
-        .subscription(App::subscription)
-        .run()
+    let demo = option == Some("--demo");
+    iced::application(
+        move || if demo { App::demo() } else { App::new() },
+        App::update,
+        App::view,
+    )
+    .title("Runpod Cockpit")
+    .window(window::Settings {
+        size: Size::new(1180., 820.),
+        min_size: Some(Size::new(860., 640.)),
+        icon: window::icon::from_rgba(img.to_vec(), img.width(), img.height()).ok(),
+        ..Default::default()
+    })
+    .theme(|app: &App| app.design.theme())
+    .default_font(iced::Font::with_name("Fira Sans"))
+    .subscription(App::subscription)
+    .run()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +163,13 @@ struct App {
     phase: f32,
 }
 impl App {
+    fn demo() -> Self {
+        let mut app = Self::new();
+        app.boot_pending = false;
+        app.accounts.screen = accounts::Screen::Demo;
+        app
+    }
+
     fn new() -> Self {
         let img = logo();
         let now = Instant::now();

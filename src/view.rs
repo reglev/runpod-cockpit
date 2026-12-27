@@ -66,7 +66,10 @@ impl App {
         let idle = self.starting.is_none();
         let header = row![
             picture(self.icon.clone()).width(44).height(44),
-            text("Runpod Cockpit").size(22),
+            column![
+                text("Runpod Cockpit").size(22),
+                text(format!("v{}", crate::VERSION)).size(13).color(MUTED)
+            ],
             badge("DEMO", GOLD),
             canvas(Art::Banner(self.design, self.phase, activity))
                 .width(Fill)

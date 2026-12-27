@@ -30,7 +30,10 @@ impl App {
         };
         row![
             image(self.icon.clone()).width(44).height(44),
-            text("Runpod Cockpit").size(26),
+            column![
+                text("Runpod Cockpit").size(26),
+                text(format!("v{}", crate::VERSION)).size(13).color(MUTED)
+            ],
             canvas(Art::Banner(self.design, self.phase, activity))
                 .width(Fill)
                 .height(58),

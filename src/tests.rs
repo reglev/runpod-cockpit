@@ -1,5 +1,6 @@
 use super::*;
 use accounts::{Event, Screen};
+mod screenshots;
 use runpod_cockpit::{
     runpod::{Error as ApiError, Identity, Snapshot},
     vault::{Error as VaultError, Secret},
@@ -24,6 +25,25 @@ fn verified_app() -> App {
         ],
     );
     app
+}
+
+#[test]
+fn demo_bypasses_automatic_connection_and_shows_the_version() {
+    let mut app = App::demo();
+    assert_eq!(app.accounts.screen, Screen::Demo);
+    assert!(!app.boot_pending);
+    assert!(app.accounts.session.is_none());
+    let boot = app.update(Msg::Boot);
+    assert_eq!(boot.units(), 0);
+    assert_eq!(app.accounts.screen, Screen::Demo);
+    assert!(app.accounts.session.is_none());
+    let version = format!("v{}", crate::VERSION);
+    assert!(
+        iced_test::simulator(app.view())
+            .find(version.as_str())
+            .is_ok(),
+        "version should be rendered in the demo"
+    );
 }
 
 #[test]
