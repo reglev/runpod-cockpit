@@ -807,3 +807,95 @@ fn replacement_picker_opens_and_loads_alternatives() {
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(app.live.transfers.busy("source"));
 }
+
+#[test]
+fn replacement_picker_handles_community_pod_without_datacenter_or_network_volume() {
+    use live::{Event as Live, Tab};
+    use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
+    use std::sync::Arc;
+    let mut app = verified_app();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    let pod: runpod_cockpit::runpod::Pod = serde_json::from_value(serde_json::json!({
+        "id":"local","name":"work","cost":0.6,"gpu":{"id":"gpu","count":1},
+        "dataCenterId":null,"cloud":"COMMUNITY","status":"EXITED","actions":["start","terminate"],
+        "mounts":{"persistent":{"size":20,"path":"/workspace"}}
+    }))
+    .unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(vec![pod]),
+                volumes: Ok(vec![]),
+                balance: Ok(1.),
+            }))),
+            Msg::Live(Live::Tab(Tab::Pods)),
+        ],
+    );
+    click(&mut app, labels.start);
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.auto_migrate)
+            .is_err(),
+        "auto_migrate must not be offered for a pod with a local disk"
+    );
+    let form = app.live.editor.as_ref().unwrap();
+    let plan = form.migration.as_ref().unwrap();
+    assert!(!form.auto_migrate);
+    assert_eq!(plan.cloud, Cloud::Community);
+    assert!(plan.location.is_empty());
+    assert!(plan.mounts.is_empty());
+    assert_eq!(
+        plan.disk,
+        Some(runpod_cockpit::runpod::LocalDisk {
+            size: 20,
+            path: "/workspace".into(),
+        })
+    );
+    let offer = Offer {
+        id: "gpu".into(),
+        name: "GPU".into(),
+        memory: 24,
+        count: 1,
+        cloud: Cloud::Community,
+        hourly: 0.7,
+        location: Location {
+            id: "US-KS-2".into(),
+            name: "US-KS-2".into(),
+            availability: Stock::High,
+        },
+    };
+    assert!(!plan.needs_s3(&offer));
+    click(&mut app, labels.other_gpu);
+    assert!(app.live.transfers.picking, "picker should open");
+    assert!(app.live.busy, "catalog request should be pending");
+    send(
+        &mut app,
+        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
+            offer,
+        ]))))],
+    );
+    assert!(app.live.transfers.alternatives.is_some());
+    assert!(!app.live.busy);
+    click(&mut app, labels.select_offer);
+    assert!(!app.live.transfers.picking);
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.s3_key)
+            .is_err(),
+        "no S3 key prompt should be shown"
+    );
+    assert!(
+        iced_test::simulator(app.view())
+            .find(labels.save_key)
+            .is_err(),
+        "no S3 key action should be shown"
+    );
+    click(&mut app, labels.migrate_now);
+    assert!(app.live.transfers.busy("local"));
+    assert!(app.live.notice.is_none());
+    assert!(app.live.transfers.s3_secret.is_none());
+    assert!(!app.live.transfers.s3_unavailable);
+}

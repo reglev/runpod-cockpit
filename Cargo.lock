@@ -3304,7 +3304,7 @@ dependencies = [
 [[package]]
 name = "runpod-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=1aa20579dbd173fb52f2abf60f0cae89d054de3d#1aa20579dbd173fb52f2abf60f0cae89d054de3d"
+source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=201b087e2c223934a53ad5f7d01aef045a802f05#201b087e2c223934a53ad5f7d01aef045a802f05"
 dependencies = [
  "dirs",
  "futures-util",
@@ -3323,7 +3323,7 @@ dependencies = [
 [[package]]
 name = "runpod-plugin-api"
 version = "0.1.0"
-source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=1aa20579dbd173fb52f2abf60f0cae89d054de3d#1aa20579dbd173fb52f2abf60f0cae89d054de3d"
+source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=201b087e2c223934a53ad5f7d01aef045a802f05#201b087e2c223934a53ad5f7d01aef045a802f05"
 dependencies = [
  "serde",
 ]

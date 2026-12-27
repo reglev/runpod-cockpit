@@ -125,7 +125,10 @@ Dialoge haben Vorrang vor Tastenkürzeln.
 - **Migration / GPU wählen:** Im Startdialog öffnet **Migrieren / GPU wählen**
   die Zielauswahl. Das Cockpit übernimmt die Containerkonfiguration und wählt
   das Verfahren anhand des tatsächlichen Speichers. Der Quell-Pod und seine
-  Volumes bleiben immer erhalten.
+  Volumes bleiben immer erhalten. Fehlt bei einem gestoppten Pod die
+  Datacenter-ID, ist die explizite Zielauswahl ohne Network Volume weiterhin
+  möglich; die automatische Migration verlangt dagegen eine bekannte
+  Quellregion, um denselben Standort zu treffen.
   - **Kein persistenter Speicher oder unbekanntes Speicherprofil:** Es wird nur
     die Konfiguration übernommen; ein neuer Pod startet ohne Daten. Bei
     unbekanntem Speicherprofil weist das Cockpit darauf hin, dass keine Dateien
