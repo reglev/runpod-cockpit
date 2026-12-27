@@ -13,7 +13,7 @@ pub use gpu::{Filter, Finder, Sort};
 use iced::Task;
 pub use images::{ImageEvent, ImagePicker};
 use runpod_cockpit::runpod::{
-    Error,
+    Error, Snapshot,
     catalog::{Center, Offer},
     operations::{Action, Change},
 };
@@ -31,6 +31,12 @@ pub enum Tab {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    ProfileSnapshot(
+        Arc<()>,
+        Arc<Snapshot>,
+        Arc<Snapshot>,
+        Result<profiles::actions::ProfileStatus, profiles::actions::Failure>,
+    ),
     Profiles(profiles::Message),
     Observed(Box<monitor::Sample>),
     Images(ImageEvent),
@@ -107,12 +113,83 @@ pub struct Dashboard {
 
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
+        if let Event::ProfileSnapshot(token, base, fresh, result) = event {
+            if !self
+                .live
+                .profiles
+                .running
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(&r.token, &token))
+            {
+                return Task::none();
+            }
+            if let Some(current) = self
+                .accounts
+                .session
+                .as_mut()
+                .and_then(|s| s.snapshot.as_mut())
+                && Arc::ptr_eq(current, &base)
+                && fresh.pods.is_ok()
+                && fresh.volumes.is_ok()
+                && !self.accounts.busy
+                && !self.live.busy
+                && self.live.tab == Tab::Profiles
+            {
+                *current = fresh;
+            }
+            return self.update_live(Event::Profiles(profiles::Message::Checked(token, result)));
+        }
         if let Event::Profiles(message) = event {
             let snapshot = self
                 .accounts
                 .session
                 .as_ref()
                 .and_then(|session| session.snapshot.clone());
+            if let profiles::Message::Inspect(token) = message {
+                if !self
+                    .live
+                    .profiles
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(&r.token, &token))
+                {
+                    return Task::none();
+                }
+                let (Some((kind, profile, root)), Some(base), Some(session)) = (
+                    self.live.profiles.selected_context(),
+                    snapshot,
+                    &self.accounts.session,
+                ) else {
+                    return Task::done(profiles::msg(profiles::Message::Checked(
+                        token,
+                        Err(profiles::actions::Failure::Status),
+                    )));
+                };
+                let client = session.client.clone();
+                return Task::perform(
+                    async move {
+                        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                            let fresh = Arc::new(client.snapshot().await);
+                            let result =
+                                profiles::probe::inspect(&fresh, kind, &profile, &root).await;
+                            (fresh, result)
+                        })
+                        .await
+                    },
+                    move |response| match response {
+                        Ok((fresh, result)) => Msg::Live(Event::ProfileSnapshot(
+                            token.clone(),
+                            base.clone(),
+                            fresh,
+                            result,
+                        )),
+                        Err(_) => profiles::msg(profiles::Message::Checked(
+                            token.clone(),
+                            Err(profiles::actions::Failure::Timeout),
+                        )),
+                    },
+                );
+            }
             let refresh = matches!(&message, profiles::Message::Finished(_, Ok(())))
                 && self
                     .live

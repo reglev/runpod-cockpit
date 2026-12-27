@@ -3292,6 +3292,7 @@ dependencies = [
  "iced_test",
  "image",
  "open",
+ "reqwest",
  "runpod-core",
  "runpod-plugin-api",
  "serde",

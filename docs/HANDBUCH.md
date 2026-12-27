@@ -62,10 +62,21 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   keine Zuordnung** kennzeichnet lokale Metadaten: Gleichnamige Pods oder
   Volumes sind allein aus der Konfiguration nicht bestätigt. Schlägt das Lesen
   fehl, erscheint **Projektverzeichnis kann nicht gelesen werden**.
+  Ein **●** markiert Profile mit aktivem Pod. Der Profilname im Statusbanner
+  springt direkt zum anderen aktiven Profil, auch während einer Prüfung.
 - **Profile ausführen:** **Status prüfen** (optional automatisch alle 15 s)
-  zeigt Volume, Pod, Server/API und Tunnel. **Starten** und **Problem beheben**
+  verwendet den Rust-Core mit dem im Cockpit angemeldeten Konto und benötigt
+  keine Shell. Die Prüfung hat ein Zeitlimit von 20 Sekunden. **Volume
+  eingebunden** bestätigt die Zuordnung über die Volume-ID, nicht den freien
+  Speicherplatz oder Schreibzugriff. Bei zugeordneten
+  LLM-Tunneln prüft das Cockpit `/v1/models` auf dem lokalen Port.
+  Bei aktivierter Automatik prüft es im Profil-Tab den bereiten Tunnel des
+  ausgewählten Profils zwischen den vollständigen Prüfungen alle fünf Sekunden.
+  Antwortet der Dienst nicht, startet sofort eine vollständige Diagnose.
+  **Starten** und **Problem beheben**
   führen nach Bestätigung das vorhandene Projekt-Skript `up.sh --conf` aus;
-  ein fehlender Tunnel wird mit `--tunnel-only` repariert. **Stoppen (Pod
+  **Tunnel reparieren** verbindet nach Bestätigung mit `--tunnel-only` nur
+  den SSH-Tunnel neu. **Stoppen (Pod
   entfernen)** ruft `down.sh --conf` auf und löscht den Pod, nicht das Volume.
   **Umbenennen** ändert `conf/<name>/` samt `.active-conf`. Während einer
   Aktion zeigt das Cockpit Phase, Versuch, verstrichene Zeit, Live-Logs und
@@ -74,7 +85,7 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   wiederholt werden. Ein anderes Profil auf demselben Volume blockiert den
   Start; bei kompatiblen In-place-Profilen ist der bestätigte Wechsel im
   vorhandenen Pod möglich.
-  Diese Aktionen benötigen die bisherigen Projekt-Skripte und deren lokale
+  Start, Reparatur und Stopp benötigen die bisherigen Projekt-Skripte und deren lokale
   Werkzeuge (`bash`, `runpodctl`, `jq`, `curl`, SSH), derzeit unter Linux und
   macOS. Automatische Statusprüfungen starten, sobald das Projektverzeichnis
   ausdrücklich geladen wurde. Die Profile im Demomodus bleiben simuliert.

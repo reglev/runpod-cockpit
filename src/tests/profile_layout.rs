@@ -50,6 +50,10 @@ fn synthetic_logs() -> VecDeque<String> {
 }
 
 fn profiles_app(language: Language) -> App {
+    profiles_app_with_pods(language, Vec::new())
+}
+
+fn profiles_app_with_pods(language: Language, pods: Vec<runpod_cockpit::runpod::Pod>) -> App {
     let mut app = verified_app();
     app.change_language(language);
     send(
@@ -57,7 +61,7 @@ fn profiles_app(language: Language) -> App {
         [
             Msg::Account(Event::Temporary),
             Msg::Account(Event::Loaded(Arc::new(Snapshot {
-                pods: Ok(vec![]),
+                pods: Ok(pods),
                 volumes: Ok(vec![]),
                 balance: Ok(12.5),
             }))),
@@ -310,7 +314,6 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 attempt: 1,
                 stage: Stage::Downloading,
                 started: Instant::now() - Duration::from_secs(12),
-                output: synthetic_logs(),
                 cancelling: false,
             });
 
@@ -352,7 +355,6 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
                 attempt: 1,
                 stage: Stage::Preparing,
                 started: Instant::now(),
-                output: VecDeque::new(),
                 cancelling: false,
             });
             assert!(app.live.profiles.status.is_none());
@@ -381,6 +383,89 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
             // The selected profile remains rendered as a picker while a quiet
             // status check is running; the switch itself is covered by the
             // Browser state tests without coordinate-based popup simulation.
+        }
+    }
+}
+
+#[test]
+fn live_profiles_banner_selects_active_profile_during_quiet_status() {
+    let archive: runpod_cockpit::runpod::Pod = serde_json::from_value(serde_json::json!({
+        "id": "archive-pod-id",
+        "name": "archive-pod",
+        "status": "RUNNING",
+        "cost": 0.0,
+        "mounts": {"network": [{"volumeId": "archive-vol", "path": "/workspace"}]}
+    }))
+    .unwrap();
+    for language in Language::ALL {
+        for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
+            let case = format!("{language:?} {}x{}", size.width, size.height);
+            let mut app = profiles_app_with_pods(language, vec![archive.clone()]);
+            app.live.profiles.running = Some(Running {
+                token: Arc::new(()),
+                cancel: Arc::new(AtomicBool::new(false)),
+                action: Action::Status,
+                kind: Kind::Llm,
+                quiet: true,
+                attempt: 1,
+                stage: Stage::Preparing,
+                started: Instant::now(),
+                cancelling: false,
+            });
+
+            let message = click_capture(&mut app, size, "● archive", &case);
+            assert!(
+                matches!(
+                    profile_message(message),
+                    live::profiles::Message::Select(id) if id == "archive"
+                ),
+                "{case}: active profile banner emitted the wrong action"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
+    for language in Language::ALL {
+        for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
+            let case = format!("{language:?} {}x{}", size.width, size.height);
+            let mut app = profiles_app(language);
+            let labels = language.labels();
+            app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
+                volume: live::profiles::actions::VolumeState::Ready,
+                pod: live::profiles::actions::PodState::Ready,
+                tunnel: live::profiles::actions::TunnelState::Missing,
+                total: live::profiles::actions::TotalState::NotReady,
+            });
+            app.live.profiles.running = Some(Running {
+                token: Arc::new(()),
+                cancel: Arc::new(AtomicBool::new(false)),
+                action: Action::Status,
+                kind: Kind::Llm,
+                quiet: true,
+                attempt: 1,
+                stage: Stage::Preparing,
+                started: Instant::now(),
+                cancelling: false,
+            });
+
+            assert_text_visible(&app, size, labels.profile_repair_tunnel, &case);
+            let message = click_capture(&mut app, size, labels.profile_repair_tunnel, &case);
+            assert!(
+                matches!(
+                    profile_message(message.clone()),
+                    live::profiles::Message::Repair
+                ),
+                "{case}: repair emitted {message:?}"
+            );
+            apply_offline(&mut app, message, &case);
+            assert_eq!(
+                app.live.profiles.pending,
+                Some(Confirm::Tunnel),
+                "{case}: tunnel repair should open its confirmation"
+            );
+            assert_text_visible(&app, size, labels.profile_tunnel_warning, &case);
         }
     }
 }

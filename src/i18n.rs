@@ -67,6 +67,20 @@ impl<T> fmt::Display for Choice<T> {
 }
 
 impl Labels {
+    pub fn api_error(&self, error: runpod_cockpit::runpod::Error) -> &'static str {
+        use runpod_cockpit::runpod::Error;
+        match error {
+            Error::Conflict => self.conflict,
+            Error::Rejected => self.rejected,
+            Error::UnknownOutcome => self.uncertain,
+            Error::Authentication => self.auth_error,
+            Error::Forbidden => self.forbidden,
+            Error::RateLimited => self.limited,
+            Error::Network => self.unreachable,
+            Error::InvalidResponse => self.invalid_response,
+        }
+    }
+
     pub fn theme_choice(&self, value: Design) -> Choice<Design> {
         let label = match value {
             Design::Aurora => "Aurora",

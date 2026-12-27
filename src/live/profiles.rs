@@ -1,6 +1,7 @@
 //! Local profiles with explicit project workflow actions. Configuration names
 //! alone never authorize cloud operations; the user confirms every write.
 pub(crate) mod actions;
+pub(super) mod probe;
 use super::{Event, Msg};
 use crate::settings;
 use actions::{
@@ -19,8 +20,8 @@ use std::{
 };
 
 const MAX_LOG_LINES: usize = 500;
-const MAX_OUTPUT_LINES: usize = 1500;
 const AUTO_INTERVAL: Duration = Duration::from_secs(15);
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -34,6 +35,10 @@ pub enum Message {
     Delay(u64),
     Check,
     AutoCheck,
+    Inspect(Arc<()>),
+    Checked(Arc<()>, Result<ProfileStatus, Failure>),
+    Probe,
+    Probed(Arc<()>, Option<bool>),
     Start,
     Stop,
     Repair,
@@ -71,6 +76,22 @@ pub struct Group {
 }
 
 impl Group {
+    pub fn active_pod<'a>(
+        &'a self,
+        profile: &Profile,
+        snapshot: Option<&'a Snapshot>,
+    ) -> Option<&'a str> {
+        let name = profile.pod_name.as_deref()?;
+        let mut matches = snapshot?
+            .pods
+            .as_ref()
+            .ok()?
+            .iter()
+            .filter(|p| p.name == name && active_status(&p.status));
+        let pod = matches.next()?;
+        matches.next().is_none().then_some(&pod.id)
+    }
+
     pub fn selected(&self) -> Option<&Profile> {
         let id = self.selection.id.as_ref()?;
         self.data.as_ref()?.profiles.iter().find(|p| &p.id == id)
@@ -78,11 +99,15 @@ impl Group {
 }
 
 pub struct Browser {
+    probe_token: Option<Arc<()>>,
+    last_probe: Option<Instant>,
+    pub diagnosing: bool,
     account: Option<String>,
     pub kind: Kind,
     pub running: Option<Running>,
     pub logs: VecDeque<String>,
     pub log_action: Option<Action>,
+    pub log_status: Option<(Duration, Result<ProfileStatus, Failure>)>,
     pub log_profile: Option<String>,
     pub outcome: Option<(Action, Outcome)>,
     pub status: Option<ProfileStatus>,
@@ -108,11 +133,15 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            probe_token: None,
+            last_probe: None,
+            diagnosing: false,
             account: None,
             kind: Kind::Llm,
             running: None,
             logs: VecDeque::new(),
             log_action: None,
+            log_status: None,
             log_profile: None,
             outcome: None,
             status: None,
@@ -287,6 +316,7 @@ impl Browser {
     }
 
     fn invalidate_status(&mut self) {
+        self.reset_probe();
         self.status = None;
         self.status_error = None;
         self.status_checked = None;
@@ -296,11 +326,13 @@ impl Browser {
         self.retry_wait = None;
         self.renamed = None;
         self.logs.clear();
+        self.log_status = None;
         self.log_action = None;
         self.log_profile = None;
     }
 
     fn cancel_status_check(&mut self) {
+        self.reset_probe();
         if self
             .running
             .as_ref()
@@ -335,6 +367,9 @@ impl Browser {
         {
             return Activity::Error;
         }
+        if self.diagnosing {
+            return Activity::Warning;
+        }
         if self.conflict.is_some() {
             return Activity::Other;
         }
@@ -365,13 +400,16 @@ impl Browser {
         }
     }
 
-    fn selected_context(&self) -> Option<(Kind, Profile, PathBuf)> {
+    pub(super) fn selected_context(&self) -> Option<(Kind, Profile, PathBuf)> {
         let group = self.current();
         let profile = group.selected()?.clone();
         Some((self.kind, profile, PathBuf::from(&group.selection.root)))
     }
 
     fn save_selection(&self, account: &str) {
+        if cfg!(test) {
+            return;
+        }
         let mut prefs = preferences();
         prefs.entry(account.to_owned()).or_default().insert(
             self.kind.id().into(),
@@ -385,11 +423,38 @@ impl Browser {
         }
     }
 
+    fn reset_probe(&mut self) {
+        self.probe_token = None;
+        self.last_probe = None;
+        self.diagnosing = false;
+    }
+
+    fn probe(&mut self, snapshot: Option<&Snapshot>) -> Task<Message> {
+        self.last_probe = Some(Instant::now());
+        let Some((Kind::Llm, profile, root)) = self.selected_context() else {
+            return Task::none();
+        };
+        let Some(pod) = self
+            .current()
+            .active_pod(&profile, snapshot)
+            .map(str::to_owned)
+        else {
+            return Task::none();
+        };
+        let token = Arc::new(());
+        self.probe_token = Some(token.clone());
+        Task::perform(
+            async move { probe::check(&root, &profile.id, &pod).await },
+            move |result| Message::Probed(token.clone(), result),
+        )
+    }
+
     fn start_action(&mut self, action: Action, quiet: bool) -> Task<Message> {
         let Some((kind, profile, root)) = self.selected_context() else {
             return Task::none();
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        self.reset_probe();
         let token = Arc::new(());
         self.trusted = true;
         self.percent = None;
@@ -402,10 +467,10 @@ impl Browser {
             attempt: 1,
             stage: Stage::Preparing,
             started: Instant::now(),
-            output: VecDeque::new(),
             cancelling: false,
         });
         if !quiet {
+            self.log_status = None;
             self.log_action = Some(action);
             self.log_profile = Some(profile.id.clone());
         }
@@ -418,6 +483,9 @@ impl Browser {
             self.renamed = None;
             self.logs.clear();
             self.outcome = None;
+        }
+        if action == Action::Status {
+            return Task::done(Message::Inspect(token));
         }
         let script_profile = if kind == Kind::Llm && profile.id == "@root" {
             "config.env".to_owned()
@@ -481,6 +549,7 @@ impl Browser {
         self.pending = Some(match action {
             Action::Stop => actions::Confirm::Stop,
             Action::Repair => actions::Confirm::Repair,
+            Action::Tunnel => actions::Confirm::Tunnel,
             _ => actions::Confirm::Start,
         });
         Task::none()
@@ -494,7 +563,7 @@ impl Browser {
             || self.running.is_some()
             || self.pending.is_some()
             || self.renaming.is_some()
-            || self.selected_context().is_none()
+            || self.current().selected().is_none()
         {
             return None;
         }
@@ -502,6 +571,17 @@ impl Browser {
             .status_checked
             .is_some_and(|stamp| now.duration_since(stamp) < AUTO_INTERVAL)
         {
+            if self.kind == Kind::Llm
+                && self.probe_token.is_none()
+                && self
+                    .status
+                    .is_some_and(|s| s.tunnel == TunnelState::Ready && s.total == TotalState::Ready)
+                && self
+                    .last_probe
+                    .is_none_or(|at| now.duration_since(at) >= PROBE_INTERVAL)
+            {
+                return Some(Message::Probe);
+            }
             return None;
         }
         Some(Message::AutoCheck)
@@ -615,17 +695,42 @@ impl Browser {
                 self.delay = value;
                 return Task::none();
             }
-            Message::Check if !busy => {
-                self.pending = None;
-                self.renaming = None;
-                self.volume_help = false;
-                return self.start_action(Action::Status, false);
+            Message::Probe if matches!(self.due(Instant::now()), Some(Message::Probe)) => {
+                return self.probe(snapshot);
             }
-            Message::Check => return Task::none(),
-            Message::AutoCheck if !busy => {
-                return self.start_action(Action::Status, true);
+            Message::Probe => return Task::none(),
+            Message::Probed(token, result) => {
+                if !self
+                    .probe_token
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &token))
+                {
+                    return Task::none();
+                }
+                self.probe_token = None;
+                if self.running.is_none()
+                    && self.auto
+                    && result != Some(true)
+                    && self.pending.is_none()
+                    && self.renaming.is_none()
+                {
+                    let task = self.start_action(Action::Status, true);
+                    self.diagnosing = true;
+                    return task;
+                }
+                return Task::none();
             }
-            Message::AutoCheck => return Task::none(),
+            Message::Check | Message::AutoCheck => {
+                let quiet = matches!(message, Message::AutoCheck);
+                if self.running.is_some()
+                    || self.pending.is_some()
+                    || self.renaming.is_some()
+                    || (quiet && (!self.auto || !self.trusted))
+                {
+                    return Task::none();
+                }
+                return self.start_action(Action::Status, quiet);
+            }
             Message::Start => return self.request_start(Action::Start, snapshot),
             Message::Stop => return self.request_start(Action::Stop, snapshot),
             Message::Repair if !busy => {
@@ -638,7 +743,7 @@ impl Browser {
                         self.volume_help = true;
                         Task::none()
                     }
-                    actions::Repair::Tunnel => self.start_action(Action::Tunnel, false),
+                    actions::Repair::Tunnel => self.request_start(Action::Tunnel, snapshot),
                     actions::Repair::Start => self.request_start(Action::Repair, snapshot),
                 };
             }
@@ -670,6 +775,7 @@ impl Browser {
                         self.start_action(Action::Start, false)
                     }
                     actions::Confirm::Repair => self.start_action(Action::Repair, false),
+                    actions::Confirm::Tunnel => self.start_action(Action::Tunnel, false),
                     actions::Confirm::Stop => self.start_action(Action::Stop, false),
                 };
             }
@@ -774,10 +880,6 @@ impl Browser {
                 if let Some(percent) = actions::percentage(&line) {
                     self.percent = Some(percent);
                 }
-                running.output.push_back(line.clone());
-                if running.output.len() > MAX_OUTPUT_LINES {
-                    running.output.pop_front();
-                }
                 self.retry_wait = None;
                 if !running.quiet {
                     self.logs.push_back(line);
@@ -809,36 +911,41 @@ impl Browser {
                 }
                 return Task::none();
             }
+            Message::Inspect(_) => return Task::none(), // Dispatched with the authenticated client by App.
+            Message::Checked(token, result) => {
+                if !self.running.as_ref().is_some_and(|r| {
+                    r.action == Action::Status
+                        && r.kind == self.kind
+                        && Arc::ptr_eq(&token, &r.token)
+                }) {
+                    return Task::none();
+                }
+                let running = self.running.take().expect("matched status");
+                self.reset_probe();
+                let now = Instant::now();
+                self.last_probe = Some(now);
+                self.status_checked = Some(now);
+                self.status = result.ok();
+                self.status_error = result.err();
+                if !running.quiet {
+                    self.log_status = Some((running.started.elapsed(), result));
+                    self.outcome = Some((Action::Status, result.map(|_| ())));
+                }
+            }
             Message::Finished(token, result) => {
                 if !self
                     .running
                     .as_ref()
-                    .is_some_and(|run| Arc::ptr_eq(&run.token, &token))
+                    .is_some_and(|r| r.action != Action::Status && Arc::ptr_eq(&token, &r.token))
                 {
                     return Task::none();
                 }
-                let running = self.running.take().expect("matched current job");
+                let running = self.running.take().expect("matched action");
                 self.retry_wait = None;
-                if running.action == Action::Status {
-                    self.status_checked = Some(Instant::now());
-                    if result.is_ok() {
-                        let output = running.output.iter().cloned().collect::<Vec<_>>();
-                        self.status = Some(actions::parse_status(running.kind, &output));
-                        self.status_error = None;
-                    } else {
-                        self.status = None;
-                        self.status_error = result.as_ref().err().copied();
-                    }
-                    if !running.quiet {
-                        self.outcome = Some((running.action, result));
-                    }
-                } else {
-                    self.status = None;
-                    self.status_error = None;
-                    self.status_checked = None;
-                    self.outcome = Some((running.action, result));
-                }
-                return Task::none();
+                self.status = None;
+                self.status_error = None;
+                self.status_checked = None;
+                self.outcome = Some((running.action, result));
             }
         }
         Task::none()
@@ -896,7 +1003,6 @@ mod tests {
             attempt: 1,
             stage: Stage::Preparing,
             started: Instant::now(),
-            output: VecDeque::new(),
             cancelling: false,
         }
     }
@@ -1103,7 +1209,7 @@ mod tests {
     }
 
     #[test]
-    fn finished_status_ok_parses_output_and_sets_status_and_checked_time() {
+    fn finished_status_ok_sets_status_and_checked_time() {
         let root = tempfile::tempdir().unwrap();
         let mut browser = browser(
             root.path(),
@@ -1112,32 +1218,20 @@ mod tests {
         );
 
         let _ = browser.update(Message::Check, None);
-        let running = browser.running.as_mut().unwrap();
-        let token = running.token.clone();
-        running.output.extend(
-            [
-                "Volume-Bereitschaft: BEREIT",
-                "Pod-Bereitschaft: BEREIT",
-                "Tunnel-Bereitschaft: BEREIT",
-                "Gesamtstatus: BEREIT",
-            ]
-            .map(str::to_owned),
-        );
+        let token = browser.running.as_ref().unwrap().token.clone();
+        let report = ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Ready,
+            total: TotalState::Ready,
+        };
         assert_eq!(browser.status_checked, None);
 
-        let _ = browser.update(Message::Finished(token, Ok(())), None);
+        let _ = browser.update(Message::Checked(token, Ok(report)), None);
         assert!(browser.running.is_none());
         assert!(browser.status_checked.is_some());
         assert_eq!(browser.status_error, None);
-        assert_eq!(
-            browser.status,
-            Some(ProfileStatus {
-                volume: actions::VolumeState::Ready,
-                pod: actions::PodState::Ready,
-                tunnel: actions::TunnelState::Ready,
-                total: actions::TotalState::Ready,
-            })
-        );
+        assert_eq!(browser.status, Some(report));
         assert_eq!(browser.outcome, Some((Action::Status, Ok(()))));
     }
 
@@ -1152,8 +1246,7 @@ mod tests {
             ],
             "prod",
         );
-        let mut status_run = running(Action::Status);
-        status_run.output.push_back("Gesamtstatus: BEREIT".into());
+        let status_run = running(Action::Status);
         let old_token = status_run.token.clone();
         browser.running = Some(status_run);
         browser.status = Some(ProfileStatus {
@@ -1262,6 +1355,159 @@ mod tests {
         assert!(
             browser.activity() == Activity::Error,
             "failed current group should map to Error"
+        );
+    }
+
+    #[test]
+    fn healthy_status_probes_after_five_seconds_and_failed_probe_offers_tunnel_repair() {
+        use crate::design::Activity;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-active", "shared")],
+            "prod",
+        );
+        let snapshot = active_snapshot();
+        browser.trusted = true;
+        browser.auto = true;
+        browser.status = Some(ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Ready,
+            total: TotalState::Ready,
+        });
+        let base = Instant::now();
+        browser.status_checked = Some(base);
+        browser.last_probe = Some(base);
+
+        assert!(
+            browser.due(base + Duration::from_secs(4)).is_none(),
+            "probe must wait for the five second interval"
+        );
+        assert!(
+            matches!(browser.due(base + PROBE_INTERVAL), Some(Message::Probe)),
+            "healthy ready tunnel should schedule a probe after five seconds"
+        );
+
+        browser.status_checked = Some(Instant::now());
+        browser.last_probe = Some(Instant::now() - PROBE_INTERVAL);
+        let _ = browser.update(Message::Probe, Some(&snapshot));
+        let token = browser.probe_token.clone().expect("probe started");
+
+        let stale = Arc::new(());
+        let _ = browser.update(Message::Probed(stale, Some(false)), None);
+        assert!(browser.running.is_none());
+        assert!(!browser.diagnosing);
+        assert_eq!(browser.pending, None);
+        assert!(
+            browser
+                .probe_token
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &token)),
+            "stale probe token must be ignored"
+        );
+
+        let _ = browser.update(Message::Probed(token, Some(false)), None);
+        assert!(browser.diagnosing);
+        assert_eq!(browser.pending, None);
+        let run = browser.running.as_ref().expect("quiet status started");
+        assert_eq!(run.action, Action::Status);
+        assert!(run.quiet);
+        assert!(
+            browser.activity() == Activity::Warning,
+            "failed probe should show a warning"
+        );
+
+        let status_token = run.token.clone();
+        let report = ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Ready,
+            tunnel: TunnelState::Missing,
+            total: TotalState::NotReady,
+        };
+        let _ = browser.update(Message::Checked(status_token, Ok(report)), None);
+
+        assert!(browser.running.is_none());
+        assert_eq!(browser.pending, None);
+        assert_eq!(browser.outcome, None);
+        let status = browser.status.expect("status stored");
+        assert_eq!(status, report);
+        assert_eq!(status.pod, PodState::Ready);
+        assert_eq!(status.tunnel, TunnelState::Missing);
+        assert_eq!(status.total, TotalState::NotReady);
+        assert_eq!(status.repair(), actions::Repair::Tunnel);
+        assert!(
+            browser.activity() == Activity::Warning,
+            "missing tunnel should show a warning"
+        );
+
+        let task = browser.update(Message::Repair, None);
+        assert_eq!(task.units(), 0);
+        assert_eq!(browser.pending, Some(actions::Confirm::Tunnel));
+        assert!(
+            browser.running.is_none(),
+            "tunnel repair must wait for confirmation instead of mutating automatically"
+        );
+    }
+
+    #[test]
+    fn active_pod_uses_active_snapshot_and_ignores_empty_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-active", "shared")],
+            "prod",
+        );
+        let selected = browser.current().selected().unwrap();
+        let active = active_snapshot();
+        assert_eq!(
+            browser.current().active_pod(selected, Some(&active)),
+            Some("pod-active-id")
+        );
+
+        let empty = Snapshot {
+            pods: Ok(Vec::new()),
+            volumes: Ok(Vec::new()),
+            balance: Ok(0.0),
+        };
+        assert_eq!(browser.current().active_pod(selected, Some(&empty)), None);
+        assert_eq!(browser.current().active_pod(selected, None), None);
+    }
+
+    #[test]
+    fn active_conf_file_by_itself_is_not_running() {
+        use crate::design::Activity;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("conf/prod")).unwrap();
+        std::fs::write(
+            root.path().join("conf/prod/config.env"),
+            "ENGINE=llm\nPOD_NAME=pod-prod\nVOLUME_NAME=shared\n",
+        )
+        .unwrap();
+        std::fs::write(root.path().join(".active-conf"), "conf/prod/config.env\n").unwrap();
+
+        let browser = browser(
+            root.path(),
+            vec![profile("prod", "pod-prod", "shared")],
+            "prod",
+        );
+        let selected = browser.current().selected().unwrap();
+        let snapshot = Snapshot {
+            pods: Ok(Vec::new()),
+            volumes: Ok(Vec::new()),
+            balance: Ok(0.0),
+        };
+        assert!(root.path().join(".active-conf").is_file());
+        assert_eq!(
+            browser.current().active_pod(selected, Some(&snapshot)),
+            None,
+            ".active-conf alone must not mean the pod is running"
+        );
+        assert!(
+            browser.activity() == Activity::Idle,
+            ".active-conf alone must not report ready activity"
         );
     }
 }

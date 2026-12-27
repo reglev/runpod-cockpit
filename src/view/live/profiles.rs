@@ -8,13 +8,13 @@ use crate::{
         profiles::{
             Message,
             actions::{
-                Action, Confirm, Failure, PodState, RenameError, Repair, Stage, TotalState,
-                TunnelState, VolumeState,
+                Action, Confirm, Failure, PodState, ProfileStatus, RenameError, Repair, Stage,
+                TotalState, TunnelState, VolumeState,
             },
             msg,
         },
     },
-    view::components::{btn, danger},
+    view::components::{btn, btn_owned, danger},
 };
 use crate::{i18n::Labels, live::profiles::Browser};
 use iced::{
@@ -27,6 +27,21 @@ use iced::{
 };
 use runpod_plugin_api::Kind;
 
+#[derive(Clone, PartialEq, Eq)]
+struct Choice {
+    id: String,
+    active: bool,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.active {
+            f.write_str("● ")?;
+        }
+        f.write_str(&self.id)
+    }
+}
+
 fn title(l: &Labels, action: Action) -> &'static str {
     match action {
         Action::Status => l.profile_check,
@@ -35,6 +50,28 @@ fn title(l: &Labels, action: Action) -> &'static str {
         Action::Tunnel => l.profile_repair_tunnel,
         Action::Repair => l.fix,
     }
+}
+
+fn status_lines(l: &Labels, r: ProfileStatus) -> [(&'static str, Color); 3] {
+    let volume = match r.volume {
+        VolumeState::Ready => (l.profile_volume_ready, GREEN),
+        VolumeState::Full => (l.profile_volume_full, RED),
+        VolumeState::Unknown => (l.profile_status_unknown, MUTED),
+    };
+    let pod = match r.pod {
+        PodState::Ready => (l.profile_pod_ready, GREEN),
+        PodState::Starting => (l.profile_pod_starting, GOLD),
+        PodState::RunningUnresponsive => (l.profile_pod_unresponsive, GOLD),
+        PodState::Stopped => (l.profile_pod_stopped, MUTED),
+        PodState::Unknown => (l.profile_status_unknown, MUTED),
+    };
+    let tunnel = match r.tunnel {
+        TunnelState::Ready => (l.profile_tunnel_ready, GREEN),
+        TunnelState::Missing => (l.profile_tunnel_missing, GOLD),
+        TunnelState::NotRequired => (l.profile_tunnel_not_required, MUTED),
+        TunnelState::Unknown => (l.profile_status_unknown, MUTED),
+    };
+    [volume, pod, tunnel]
 }
 
 fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
@@ -72,6 +109,12 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
     }
     if let Some(conflict) = &b.conflict {
         return (l.profile_other_active.replace("{pod}", &conflict.pod), GOLD);
+    }
+    if b.diagnosing {
+        return (l.profile_probe_failed.into(), GOLD);
+    }
+    if b.status_error == Some(Failure::Status) {
+        return (l.profile_status_error.into(), RED);
     }
     if let Some(err) = b.status_error {
         return (
@@ -130,7 +173,7 @@ fn single(value: &str, ink: Color, size: u32) -> Ui<'_> {
 }
 
 impl App {
-    fn profile_banner(&self) -> Ui<'_> {
+    fn profile_banner(&self, active: Option<&Choice>) -> Ui<'_> {
         let b = &self.live.profiles;
         let l = self.language.labels();
         let (message, ink) = summary(b, l, self.design.colors().accent);
@@ -180,27 +223,48 @@ impl App {
                     .size(14),
                 );
             }
-        } else if let Some(other) = &b.conflict {
-            if other.profile.is_some() {
-                bar = bar.push(btn(l.show_active, Some(msg(Message::SelectActive))));
-            }
-            if other.inplace {
-                bar = bar.push(
-                    btn(l.profile_inplace_switch, Some(msg(Message::InPlace))).style(primary),
-                );
-            }
-        } else if let Some(status) = b.status {
-            let repair = match status.repair() {
-                Repair::None => None,
-                Repair::Volume => Some((l.open_volumes, Msg::Live(LiveEvent::Tab(Tab::Volumes)))),
-                Repair::Tunnel => Some((l.profile_repair_tunnel, msg(Message::Repair))),
-                Repair::Start if status.pod == PodState::RunningUnresponsive => {
-                    Some((l.fix, msg(Message::Repair)))
+        }
+        if b.running
+            .as_ref()
+            .is_none_or(|run| run.action == Action::Status)
+        {
+            if let Some(other) = &b.conflict {
+                if other.profile.is_some() {
+                    bar = bar.push(btn(l.show_active, Some(msg(Message::SelectActive))));
                 }
-                Repair::Start => None,
-            };
-            if let Some((label, action)) = repair {
-                bar = bar.push(btn(label, Some(action)).style(primary));
+                if other.inplace {
+                    bar = bar.push(
+                        btn(l.profile_inplace_switch, Some(msg(Message::InPlace))).style(primary),
+                    );
+                }
+            } else {
+                if let Some(active) = active {
+                    let name: String = active.id.chars().take(24).collect();
+                    bar = bar.push(tooltip(
+                        btn_owned(
+                            format!("● {name}"),
+                            Some(msg(Message::Select(active.id.clone()))),
+                        ),
+                        text(l.show_active),
+                        tooltip::Position::Top,
+                    ));
+                }
+                if let Some(status) = b.status {
+                    let repair = match status.repair() {
+                        Repair::None => None,
+                        Repair::Volume => {
+                            Some((l.open_volumes, Msg::Live(LiveEvent::Tab(Tab::Volumes))))
+                        }
+                        Repair::Tunnel => Some((l.profile_repair_tunnel, msg(Message::Repair))),
+                        Repair::Start if status.pod == PodState::RunningUnresponsive => {
+                            Some((l.fix, msg(Message::Repair)))
+                        }
+                        Repair::Start => None,
+                    };
+                    if let Some((label, action)) = repair {
+                        bar = bar.push(btn(label, Some(action)).style(primary));
+                    }
+                }
             }
         }
         container(bar)
@@ -267,17 +331,28 @@ impl App {
             }
             return panel(colors, setup).width(Fill).into();
         };
-        let ids = group
+        let snapshot = self
+            .accounts
+            .session
+            .as_ref()
+            .and_then(|s| s.snapshot.as_deref());
+        let choices = group
             .data
             .iter()
-            .flat_map(|c| c.profiles.iter().map(|p| p.id.clone()))
+            .flat_map(|c| &c.profiles)
+            .map(|p| Choice {
+                id: p.id.clone(),
+                active: group.active_pod(p, snapshot).is_some(),
+            })
             .collect::<Vec<_>>();
+        let selected = choices.iter().find(|p| p.id == profile.id).cloned();
+        let banner = self.profile_banner(choices.iter().find(|p| p.active && p.id != profile.id));
         groups = groups.push(text(l.profile).size(14).color(MUTED));
         if locked {
             groups = groups.push(single(&profile.id, colors.accent, 16));
         } else {
             groups = groups.push(
-                pick_list(ids, Some(profile.id.clone()), |id| msg(Message::Select(id)))
+                pick_list(choices, selected, |p| msg(Message::Select(p.id)))
                     .width(Fill)
                     .text_size(15),
             );
@@ -339,8 +414,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Center);
-        let controls =
-            column![groups, directory, self.profile_banner(), actions, options].spacing(7);
+        let controls = column![groups, directory, banner, actions, options].spacing(7);
         let mut details = column![text(l.system).size(15)].spacing(2);
         for (label, value) in [
             ("Pod", &profile.pod_name),
@@ -354,25 +428,7 @@ impl App {
             ]);
         }
         if let Some(r) = b.status {
-            let volume = match r.volume {
-                VolumeState::Ready => (l.profile_volume_ready, GREEN),
-                VolumeState::Full => (l.profile_volume_full, RED),
-                VolumeState::Unknown => (l.profile_status_unknown, MUTED),
-            };
-            let pod = match r.pod {
-                PodState::Ready => (l.profile_pod_ready, GREEN),
-                PodState::Starting => (l.profile_pod_starting, GOLD),
-                PodState::RunningUnresponsive => (l.profile_pod_unresponsive, GOLD),
-                PodState::Stopped => (l.profile_pod_stopped, MUTED),
-                PodState::Unknown => (l.profile_status_unknown, MUTED),
-            };
-            let tunnel = match r.tunnel {
-                TunnelState::Ready => (l.profile_tunnel_ready, GREEN),
-                TunnelState::Missing => (l.profile_tunnel_missing, GOLD),
-                TunnelState::NotRequired => (l.profile_tunnel_not_required, MUTED),
-                TunnelState::Unknown => (l.profile_status_unknown, MUTED),
-            };
-            for (label, ink) in [volume, pod, tunnel] {
+            for (label, ink) in status_lines(l, r) {
                 details = details.push(single(label, ink, 13));
             }
             if r.volume == VolumeState::Full {
@@ -394,7 +450,13 @@ impl App {
         } else if let Some(action) = b.log_action {
             log_header = log_header.push(text(title(l, action)).size(13).color(MUTED));
         }
-        let output = if b.logs.is_empty() {
+        let output = if let Some((elapsed, result)) = b.log_status {
+            let lines = match result {
+                Err(err) => failure_text(l, err),
+                Ok(report) => status_lines(l, report).map(|(label, _)| label).join("\n"),
+            };
+            format!("{} · {} ms\n{lines}", profile.id, elapsed.as_millis())
+        } else if b.logs.is_empty() {
             l.empty.to_owned()
         } else {
             b.logs.iter().cloned().collect::<Vec<_>>().join("\n")
@@ -429,6 +491,7 @@ impl App {
             let (question, warning) = match confirm {
                 Confirm::Start => (l.profile_start_question, l.profile_start_warning),
                 Confirm::Repair => (l.profile_repair_question, l.profile_repair_warning),
+                Confirm::Tunnel => (l.profile_repair_tunnel, l.profile_tunnel_warning),
                 Confirm::Stop => (l.profile_stop_question, l.profile_stop_warning),
                 Confirm::InPlace => (l.profile_inplace_question, l.profile_inplace_warning),
             };
@@ -494,6 +557,9 @@ fn failure_text(labels: &crate::i18n::Labels, failure: Failure) -> String {
             .profile_action_failed
             .replace("{code}", &code.to_string()),
         Failure::Cancelled => labels.profile_cancelled.into(),
+        Failure::Api(error) => labels.api_error(error).into(),
+        Failure::Timeout => labels.profile_timeout.into(),
+        Failure::Status => labels.profile_status_error.into(),
     }
 }
 

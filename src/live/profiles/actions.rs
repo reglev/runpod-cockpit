@@ -5,7 +5,6 @@ use iced::Task;
 use iced::futures::stream;
 use runpod_plugin_api::Kind;
 use std::{
-    collections::VecDeque,
     io::{BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -44,7 +43,7 @@ pub enum Action {
 impl Action {
     fn script(self) -> &'static str {
         match self {
-            Self::Status => "status.sh",
+            Self::Status => unreachable!("native status is not a script"),
             Self::Start | Self::Repair | Self::Tunnel => "up.sh",
             Self::Stop => "down.sh",
         }
@@ -159,8 +158,11 @@ fn stream_lines(input: impl std::io::Read, tx: std::sync::mpsc::Sender<String>) 
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
+    Api(runpod_cockpit::runpod::Error),
+    Timeout,
+    Status,
     MissingScript,
     Launch,
     Exit(i32),
@@ -198,7 +200,6 @@ pub struct Running {
     pub attempt: u32,
     pub stage: Stage,
     pub started: Instant,
-    pub output: VecDeque<String>,
     pub cancelling: bool,
 }
 
@@ -458,93 +459,6 @@ impl ProfileStatus {
     }
 }
 
-pub fn parse_status(kind: Kind, lines: &[String]) -> ProfileStatus {
-    let text = lines.join("\n");
-    if kind == Kind::Comfyui && !text.contains("Gesamtstatus:") {
-        if !text.contains("ComfyUI:") && !text.contains("runtimeStatus=") {
-            return ProfileStatus::default();
-        }
-        let stopped = text.contains("Pod gestoppt") || text.contains("nicht vorhanden");
-        let active = !stopped
-            && (text.contains("runtimeStatus=running")
-                || text.contains("runtimeStatus=initializing")
-                || text.contains("Image wird noch gepullt"));
-        let api = text.contains("ComfyUI: erreichbar unter");
-        let pod = if api {
-            PodState::Ready
-        } else if active {
-            PodState::RunningUnresponsive
-        } else {
-            PodState::Stopped
-        };
-        return ProfileStatus {
-            volume: VolumeState::Ready,
-            pod,
-            tunnel: TunnelState::NotRequired,
-            total: if api {
-                TotalState::Ready
-            } else {
-                TotalState::NotReady
-            },
-        };
-    }
-    let field = |label: &str| {
-        lines.iter().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            (name.trim() == label).then(|| value.trim().to_owned())
-        })
-    };
-    let volume_text = field("Volume-Bereitschaft")
-        .unwrap_or_default()
-        .to_uppercase();
-    let volume = if volume_text.starts_with("NICHT BEREIT") && volume_text.contains("VOLL") {
-        VolumeState::Full
-    } else if volume_text.starts_with("BEREIT") {
-        VolumeState::Ready
-    } else {
-        VolumeState::Unknown
-    };
-    let pod_text = field("Pod-Bereitschaft").unwrap_or_default();
-    let pod_upper = pod_text.to_uppercase();
-    let pod = if pod_upper.starts_with("BEREIT") {
-        PodState::Ready
-    } else if pod_upper.starts_with("STARTET") {
-        PodState::Starting
-    } else if pod_upper.starts_with("NICHT BEREIT") && pod_text.contains("Pod läuft") {
-        PodState::RunningUnresponsive
-    } else if pod_upper.starts_with("NICHT BEREIT") && pod_text.contains("Pod nicht aktiv") {
-        PodState::Stopped
-    } else {
-        PodState::Unknown
-    };
-    let tunnel_text = field("Tunnel-Bereitschaft")
-        .unwrap_or_default()
-        .to_uppercase();
-    let tunnel = if tunnel_text.starts_with("NICHT NÖTIG") {
-        TunnelState::NotRequired
-    } else if tunnel_text.starts_with("BEREIT") {
-        TunnelState::Ready
-    } else if tunnel_text.starts_with("NICHT BEREIT") {
-        TunnelState::Missing
-    } else {
-        TunnelState::Unknown
-    };
-    let total_upper = field("Gesamtstatus").unwrap_or_default().to_uppercase();
-    let total = if total_upper.starts_with("BEREIT") {
-        TotalState::Ready
-    } else if total_upper.starts_with("NICHT BEREIT") {
-        TotalState::NotReady
-    } else {
-        TotalState::Unknown
-    };
-    ProfileStatus {
-        volume,
-        pod,
-        tunnel,
-        total,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
     pub pod: String,
@@ -554,6 +468,7 @@ pub struct Conflict {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    Tunnel,
     Start,
     Repair,
     Stop,
@@ -638,123 +553,6 @@ mod tests {
 
     fn lines(items: &[&str]) -> Vec<String> {
         items.iter().map(|line| (*line).to_owned()).collect()
-    }
-
-    #[test]
-    fn parses_llm_status_variants() {
-        let ready = parse_status(
-            Kind::Llm,
-            &lines(&[
-                "Volume-Bereitschaft: BEREIT (12 GB frei)",
-                "Pod-Bereitschaft: BEREIT",
-                "Tunnel-Bereitschaft: BEREIT",
-                "Gesamtstatus: BEREIT",
-            ]),
-        );
-        assert_eq!(
-            ready,
-            ProfileStatus {
-                volume: VolumeState::Ready,
-                pod: PodState::Ready,
-                tunnel: TunnelState::Ready,
-                total: TotalState::Ready,
-            }
-        );
-
-        let tunnel_missing = parse_status(
-            Kind::Llm,
-            &lines(&[
-                "Volume-Bereitschaft: BEREIT",
-                "Pod-Bereitschaft: BEREIT",
-                "Tunnel-Bereitschaft: NICHT BEREIT (kein Tunnel)",
-                "Gesamtstatus: NICHT BEREIT",
-            ]),
-        );
-        assert_eq!(
-            tunnel_missing,
-            ProfileStatus {
-                volume: VolumeState::Ready,
-                pod: PodState::Ready,
-                tunnel: TunnelState::Missing,
-                total: TotalState::NotReady,
-            }
-        );
-
-        let volume_full = parse_status(
-            Kind::Llm,
-            &lines(&[
-                "Volume-Bereitschaft: NICHT BEREIT - VOLL",
-                "Pod-Bereitschaft: BEREIT",
-                "Tunnel-Bereitschaft: BEREIT",
-                "Gesamtstatus: NICHT BEREIT",
-            ]),
-        );
-        assert_eq!(
-            volume_full,
-            ProfileStatus {
-                volume: VolumeState::Full,
-                pod: PodState::Ready,
-                tunnel: TunnelState::Ready,
-                total: TotalState::NotReady,
-            }
-        );
-
-        let starting = parse_status(
-            Kind::Llm,
-            &lines(&[
-                "Volume-Bereitschaft: BEREIT",
-                "Pod-Bereitschaft: STARTET (Container startet)",
-                "Tunnel-Bereitschaft: NICHT NÖTIG",
-                "Gesamtstatus: NICHT BEREIT",
-            ]),
-        );
-        assert_eq!(
-            starting,
-            ProfileStatus {
-                volume: VolumeState::Ready,
-                pod: PodState::Starting,
-                tunnel: TunnelState::NotRequired,
-                total: TotalState::NotReady,
-            }
-        );
-    }
-
-    #[test]
-    fn parses_comfyui_status_ready_and_stopped() {
-        let ready = parse_status(
-            Kind::Comfyui,
-            &lines(&[
-                "ComfyUI: erreichbar unter http://127.0.0.1:8188",
-                "runtimeStatus=running",
-            ]),
-        );
-        assert_eq!(
-            ready,
-            ProfileStatus {
-                volume: VolumeState::Ready,
-                pod: PodState::Ready,
-                tunnel: TunnelState::NotRequired,
-                total: TotalState::Ready,
-            }
-        );
-
-        let stopped = parse_status(
-            Kind::Comfyui,
-            &lines(&[
-                "Pod gestoppt",
-                "runtimeStatus=stopped",
-                "ComfyUI: nicht erreichbar",
-            ]),
-        );
-        assert_eq!(
-            stopped,
-            ProfileStatus {
-                volume: VolumeState::Ready,
-                pod: PodState::Stopped,
-                tunnel: TunnelState::NotRequired,
-                total: TotalState::NotReady,
-            }
-        );
     }
 
     #[test]
@@ -973,10 +771,10 @@ mod tests {
     }
 
     #[test]
-    fn runner_streams_status_output_and_redacts_secrets() {
+    fn runner_streams_action_output_and_redacts_secrets() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
-            root.path().join("status.sh"),
+            root.path().join("up.sh"),
             "#!/usr/bin/env bash\n\
              printf 'args:%s\\n' \"$*\"\n\
              printf 'Volume-Bereitschaft: BEREIT\\n'\n\
@@ -992,7 +790,7 @@ mod tests {
             Job {
                 root: root.path().to_path_buf(),
                 profile: "prod".into(),
-                action: Action::Status,
+                action: Action::Start,
                 retry: false,
                 delay: 0,
                 cancel,

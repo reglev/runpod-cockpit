@@ -13,10 +13,7 @@ use iced::{
     Fill,
     widget::{canvas, column, container, image, row, scrollable, text, text_input},
 };
-use runpod_cockpit::{
-    runpod,
-    vault::{self, Secret},
-};
+use runpod_cockpit::vault::{self, Secret};
 
 impl App {
     pub(super) fn account_header(&self, live: bool) -> Ui<'_> {
@@ -270,16 +267,9 @@ impl App {
     pub(super) fn account_error(&self, error: Error) -> &'static str {
         let labels = self.language.labels();
         match error {
-            Error::Api(runpod::Error::Conflict) => labels.conflict,
-            Error::Api(runpod::Error::Rejected) => labels.rejected,
-            Error::Api(runpod::Error::UnknownOutcome) => labels.uncertain,
+            Error::Api(error) => labels.api_error(error),
             Error::Config(runpod_cockpit::runpodctl::Error::Unreadable) => labels.config_unreadable,
             Error::Config(runpod_cockpit::runpodctl::Error::Invalid) => labels.config_invalid,
-            Error::Api(runpod::Error::Authentication) => labels.auth_error,
-            Error::Api(runpod::Error::Forbidden) => labels.forbidden,
-            Error::Api(runpod::Error::RateLimited) => labels.limited,
-            Error::Api(runpod::Error::Network) => labels.unreachable,
-            Error::Api(runpod::Error::InvalidResponse) => labels.invalid_response,
             Error::Vault(vault::Error::Missing) => labels.key_missing,
             Error::Vault(vault::Error::Index) => labels.index_error,
             Error::Vault(vault::Error::Unavailable) => labels.vault_unavailable,
