@@ -1,5 +1,7 @@
 # Runpod Cockpit
 
+**Native Rust-Desktop-App für Linux, macOS und Windows.**
+
 **Welche GPU ist frei? Was kostet der laufende Pod? Und warum klappt SSH noch nicht?**
 Runpod Cockpit bringt GPU-Suche, Kosten und Containerstatus in ein natives Desktopfenster.
 Vom ersten Preisvergleich bis zur SSH-Sitzung kannst du im Cockpit bleiben.
