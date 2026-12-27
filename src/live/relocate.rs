@@ -5,12 +5,12 @@ use crate::{App, Msg, live::Event};
 use iced::Task;
 use runpod_cockpit::{
     runpod::{
-        Error, Snapshot,
-        catalog::Offer,
+        Error, Snapshot, Volume,
+        catalog::{Center, Offer, Stock},
         migration::{Outcome, Phase, Plan},
         operations::Change,
     },
-    s3::{self, SharedProgress},
+    s3::{self, SharedProgress, TransferError},
 };
 use std::{
     collections::BTreeMap,
@@ -22,6 +22,7 @@ use std::{
 
 #[derive(Clone)]
 pub struct Relocate {
+    volumes: Vec<String>,
     pub stage: Arc<Mutex<Stage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
@@ -40,9 +41,135 @@ pub enum Stage {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferBlock {
+    Incompatible,
+    NoStock,
+    LocationRequired,
+    S3Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RankedOffer {
+    pub index: usize,
+    pub block: Option<OfferBlock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeBlocker {
+    Attached,
+    PodsUnknown,
+    SourceS3Unsupported,
+    SizeUnsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetBlocker {
+    CenterUnavailable,
+    SameLocation,
+    S3Unsupported,
+    TierUnsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VolumeFailure {
+    Conflict,
+    Api(Error),
+    Transfer(TransferError),
+    Cancelled,
+}
+
+#[derive(Clone)]
+pub struct PodMigration {
+    pub pod_id: String,
+    pub stage: PodStage,
+    pub fresh: Option<Arc<Snapshot>>,
+    pub plan: Option<Plan>,
+    pub offers: Option<Arc<Vec<Offer>>>,
+    pub selected: Option<Offer>,
+    pub copy_disk: bool,
+    pub error: Option<Error>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PodStage {
+    Loading,
+    StopFirst { can_stop: bool },
+    Unavailable,
+    Choose,
+    Confirm,
+    Failed,
+}
+
+impl PodMigration {
+    pub fn loading(pod_id: String) -> Self {
+        Self {
+            pod_id,
+            stage: PodStage::Loading,
+            fresh: None,
+            plan: None,
+            offers: None,
+            selected: None,
+            copy_disk: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct VolumeMigration {
+    pub volume_id: String,
+    pub stage: VolumeDialogStage,
+    pub fresh: Option<Arc<Snapshot>>,
+    pub centers: Option<Arc<Vec<Center>>>,
+    pub selected: Option<String>,
+    pub error: Option<Error>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeDialogStage {
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl VolumeMigration {
+    pub fn loading(volume_id: String) -> Self {
+        Self {
+            volume_id,
+            stage: VolumeDialogStage::Loading,
+            fresh: None,
+            centers: None,
+            selected: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct VolumeTransfer {
+    pub stage: Arc<Mutex<VolumeStage>>,
+    pub progress: SharedProgress,
+    pub cancel: Arc<AtomicBool>,
+    pub target: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VolumeStage {
+    Preparing,
+    Creating,
+    Copying,
+    Done { target: String },
+    Failed { reason: VolumeFailure },
+    Cancelled,
+}
+
 #[derive(Default)]
 pub struct Transfers {
     pub active: BTreeMap<String, Relocate>,
+    pub volume_active: BTreeMap<String, VolumeTransfer>,
+    pub pod_migration: Option<PodMigration>,
+    pub volume_migration: Option<VolumeMigration>,
     pub s3_secret: Option<runpod_cockpit::vault::Secret>,
     pub s3_unavailable: bool,
     pub alternatives: Option<Arc<Vec<Offer>>>,
@@ -59,15 +186,156 @@ impl Transfers {
                 .values()
                 .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
     }
+    pub fn volume_busy(&self, id: &str) -> bool {
+        self.active
+            .values()
+            .any(|t| t.volumes.iter().any(|v| v == id))
+            || self.volume_active.contains_key(id)
+            || self
+                .volume_active
+                .values()
+                .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
+    }
     pub fn running(&self) -> bool {
-        !self.active.is_empty()
+        !self.active.is_empty() || !self.volume_active.is_empty()
     }
 
     pub fn cancel_all(&self) {
         for transfer in self.active.values() {
             transfer.cancel.store(true, Ordering::Relaxed);
         }
+        for transfer in self.volume_active.values() {
+            transfer.cancel.store(true, Ordering::Relaxed);
+        }
     }
+}
+
+fn stock_rank(stock: Stock) -> u8 {
+    match stock {
+        Stock::High => 3,
+        Stock::Medium => 2,
+        Stock::Low => 1,
+        Stock::None => 0,
+    }
+}
+
+fn offer_category(plan: &Plan, offer: &Offer) -> u8 {
+    let same_site = !plan.location.is_empty() && offer.location.id == plan.location;
+    let same_gpu = offer.id == plan.gpu.id;
+    match (same_site, same_gpu) {
+        (true, true) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (false, false) => 3,
+    }
+}
+
+/// Why an offer cannot be used for a migration, independent of stock ranking.
+pub fn offer_block(plan: &Plan, offer: &Offer) -> Option<OfferBlock> {
+    if offer.cloud != plan.cloud
+        || offer.count != plan.gpu.count
+        || !offer.hourly.is_finite()
+        || offer.hourly <= 0.
+    {
+        return Some(OfferBlock::Incompatible);
+    }
+    if offer.location.availability == Stock::None {
+        return Some(OfferBlock::NoStock);
+    }
+    if offer.location.id.is_empty() && !plan.mounts.is_empty() {
+        return Some(OfferBlock::LocationRequired);
+    }
+    if plan.needs_s3(offer)
+        && (!s3::s3_supported(&plan.location) || !s3::s3_supported(&offer.location.id))
+    {
+        return Some(OfferBlock::S3Unsupported);
+    }
+    None
+}
+
+fn block_rank(block: Option<OfferBlock>) -> u8 {
+    match block {
+        None => 0,
+        Some(OfferBlock::NoStock) => 1,
+        Some(OfferBlock::LocationRequired) => 2,
+        Some(OfferBlock::S3Unsupported) => 3,
+        Some(OfferBlock::Incompatible) => 4,
+    }
+}
+
+/// Rank available, compatible offers first. Same site and same GPU are preferred
+/// to avoid copying data and changing hardware; stock and price break ties.
+/// Unavailable offers stay in the list with their blocking reason.
+pub fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
+    let mut ranked = offers
+        .iter()
+        .enumerate()
+        .map(|(index, offer)| RankedOffer {
+            index,
+            block: offer_block(plan, offer),
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| {
+        let a = &offers[left.index];
+        let b = &offers[right.index];
+        block_rank(left.block)
+            .cmp(&block_rank(right.block))
+            .then_with(|| offer_category(plan, a).cmp(&offer_category(plan, b)))
+            .then_with(|| {
+                stock_rank(b.location.availability).cmp(&stock_rank(a.location.availability))
+            })
+            .then_with(|| a.hourly.total_cmp(&b.hourly))
+            .then_with(|| a.location.id.cmp(&b.location.id))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| left.index.cmp(&right.index))
+    });
+    ranked
+}
+
+/// Constraints on the source volume that prevent an independent migration.
+pub fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocker> {
+    let mut blockers = Vec::new();
+    match &snapshot.pods {
+        Ok(pods) => {
+            if pods.iter().any(|pod| {
+                pod.uses_volume(&volume.id)
+                    && !matches!(pod.status.as_str(), "EXITED" | "TERMINATED")
+            }) {
+                blockers.push(VolumeBlocker::Attached);
+            }
+        }
+        Err(_) => blockers.push(VolumeBlocker::PodsUnknown),
+    }
+    if !s3::s3_supported(&volume.location) {
+        blockers.push(VolumeBlocker::SourceS3Unsupported);
+    }
+    if !(10..=4096).contains(&volume.size) {
+        blockers.push(VolumeBlocker::SizeUnsupported);
+    }
+    blockers
+}
+
+/// Constraints on a destination datacenter for an independent volume copy.
+pub fn target_blockers(volume: &Volume, centers: &[Center], target: &str) -> Vec<TargetBlocker> {
+    let mut blockers = Vec::new();
+    if target == volume.location {
+        blockers.push(TargetBlocker::SameLocation);
+    }
+    if let Some(center) = centers.iter().find(|center| center.id == target) {
+        if !s3::s3_supported(target) {
+            blockers.push(TargetBlocker::S3Unsupported);
+        }
+        if !center
+            .network_volume_types
+            .iter()
+            .any(|tier| tier == &volume.tier)
+        {
+            blockers.push(TargetBlocker::TierUnsupported);
+        }
+    } else {
+        blockers.push(TargetBlocker::CenterUnavailable);
+    }
+    blockers
 }
 
 impl App {
@@ -77,17 +345,28 @@ impl App {
         plan: Plan,
         offer: Offer,
         copy_disk: bool,
+        snapshot: Arc<Snapshot>,
     ) -> Task<Msg> {
         let Some(session) = self.accounts.session.as_ref() else {
-            return Task::none();
-        };
-        let Some(snapshot) = session.snapshot.clone() else {
             return Task::none();
         };
         let client = session.client.clone();
         let account_id = session.account.id.clone();
         let secret = self.live.transfers.s3_secret.clone();
-        if self.live.transfers.busy(&pod_id) {
+        if self.live.transfers.busy(&pod_id)
+            || self
+                .live
+                .starts
+                .jobs
+                .get(&pod_id)
+                .is_some_and(|j| j.active())
+            || plan
+                .mounts
+                .iter()
+                .any(|m| self.live.transfers.volume_busy(&m.volume_id))
+            || self.live.profiles.mutating()
+        {
+            self.live.notice = Some(crate::live::Notice::Failure(Error::Conflict));
             return Task::none();
         }
         if plan.needs_s3(&offer) && secret.is_none() {
@@ -101,6 +380,7 @@ impl App {
         self.live.transfers.active.insert(
             pod_id.clone(),
             Relocate {
+                volumes: plan.mounts.iter().map(|m| m.volume_id.clone()).collect(),
                 stage: stage.clone(),
                 progress: progress.clone(),
                 cancel: cancel.clone(),
@@ -108,6 +388,8 @@ impl App {
             },
         );
         self.live.editor = None;
+        self.live.transfers.pod_migration = None;
+        self.live.transfers.volume_migration = None;
         let context = Context {
             account_id,
             secret,
@@ -135,6 +417,202 @@ impl App {
             },
             Msg::Live,
         )
+    }
+
+    pub(crate) fn begin_volume_migration(
+        &mut self,
+        volume_id: String,
+        target_center: String,
+        reviewed_volume: Volume,
+        reviewed_price: Option<f64>,
+    ) -> Task<Msg> {
+        let Some(session) = self.accounts.session.as_ref() else {
+            return Task::none();
+        };
+        let client = session.client.clone();
+        let account_id = session.account.id.clone();
+        let Some(secret) = self.live.transfers.s3_secret.clone() else {
+            self.live.notice = Some(crate::live::Notice::MissingS3);
+            return Task::none();
+        };
+        if self.live.transfers.volume_busy(&volume_id)
+            || self.live.profiles.mutating()
+            || session
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.pods.as_ref().ok())
+                .is_some_and(|pods| {
+                    pods.iter().any(|p| {
+                        p.uses_volume(&volume_id)
+                            && self.live.starts.jobs.get(&p.id).is_some_and(|j| j.active())
+                    })
+                })
+        {
+            self.live.notice = Some(crate::live::Notice::Failure(Error::Conflict));
+            return Task::none();
+        }
+        let progress: SharedProgress = Default::default();
+        let stage = Arc::new(Mutex::new(VolumeStage::Preparing));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let target = Arc::new(Mutex::new(None));
+        self.live.transfers.volume_active.insert(
+            volume_id.clone(),
+            VolumeTransfer {
+                stage: stage.clone(),
+                progress: progress.clone(),
+                cancel: cancel.clone(),
+                target: target.clone(),
+            },
+        );
+        self.live.editor = None;
+        self.live.transfers.pod_migration = None;
+        self.live.transfers.volume_migration = None;
+        let context = VolumeContext {
+            account_id,
+            secret,
+            target,
+            progress,
+            stage: stage.clone(),
+            cancel: cancel.clone(),
+            reviewed_volume,
+            reviewed_price,
+        };
+        Task::perform(
+            async move {
+                let result = migrate_volume(&client, &volume_id, &target_center, context).await;
+                if let Ok(mut state) = stage.lock() {
+                    match &result {
+                        Ok(target) => {
+                            *state = VolumeStage::Done {
+                                target: target.clone(),
+                            }
+                        }
+                        Err((VolumeFailure::Cancelled, _)) => *state = VolumeStage::Cancelled,
+                        Err((reason, _)) => *state = VolumeStage::Failed { reason: *reason },
+                    }
+                }
+                Event::VolumeMigrationFinished(volume_id, cancel, result)
+            },
+            Msg::Live,
+        )
+    }
+}
+
+struct VolumeContext {
+    account_id: String,
+    secret: runpod_cockpit::vault::Secret,
+    target: Arc<Mutex<Option<String>>>,
+    progress: SharedProgress,
+    stage: Arc<Mutex<VolumeStage>>,
+    cancel: Arc<AtomicBool>,
+    reviewed_volume: Volume,
+    reviewed_price: Option<f64>,
+}
+
+async fn migrate_volume(
+    client: &runpod_cockpit::runpod::Runpod,
+    volume_id: &str,
+    target_center: &str,
+    context: VolumeContext,
+) -> Result<String, (VolumeFailure, Option<String>)> {
+    let VolumeContext {
+        account_id,
+        secret,
+        target,
+        progress,
+        stage,
+        cancel,
+        reviewed_volume,
+        reviewed_price,
+    } = context;
+    if cancel.load(Ordering::Relaxed) {
+        return Err((VolumeFailure::Cancelled, None));
+    }
+    let (snapshot, centers) = tokio::join!(client.snapshot(), client.centers());
+    if cancel.load(Ordering::Relaxed) {
+        return Err((VolumeFailure::Cancelled, None));
+    }
+    let centers = centers.map_err(|error| (VolumeFailure::Api(error), None))?;
+    let volumes = snapshot
+        .volumes
+        .as_ref()
+        .map_err(|error| (VolumeFailure::Api(*error), None))?;
+    let source = volumes
+        .iter()
+        .find(|volume| volume.id == volume_id)
+        .cloned()
+        .ok_or((VolumeFailure::Conflict, None))?;
+    if !volume_blockers(&source, &snapshot).is_empty()
+        || !target_blockers(&source, &centers, target_center).is_empty()
+    {
+        return Err((VolumeFailure::Conflict, None));
+    }
+    if source.size != reviewed_volume.size
+        || source.tier != reviewed_volume.tier
+        || source.location != reviewed_volume.location
+    {
+        return Err((VolumeFailure::Conflict, None));
+    }
+    let fresh_price = centers
+        .iter()
+        .find(|center| center.id == target_center)
+        .and_then(|center| center.monthly_price(&source.tier, source.size));
+    let price_ok = match (reviewed_price, fresh_price) {
+        (Some(limit), Some(price)) => price <= limit + 0.00001,
+        (None, None) => true,
+        _ => false,
+    };
+    if !price_ok {
+        return Err((VolumeFailure::Conflict, None));
+    }
+    let change = Change::CreateVolume {
+        name: format!("{}-migrated", source.name),
+        location: target_center.to_owned(),
+        tier: source.tier.clone(),
+        size: source.size,
+    };
+    if !change.valid_for(&snapshot) {
+        return Err((VolumeFailure::Conflict, None));
+    }
+    if let Ok(mut state) = stage.lock() {
+        *state = VolumeStage::Creating;
+    }
+    s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+        .await
+        .map_err(|error| (VolumeFailure::Transfer(error), None))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err((VolumeFailure::Cancelled, None));
+    }
+    let created = client
+        .apply(&change, &snapshot)
+        .await
+        .map_err(|error| (VolumeFailure::Api(error), None))?;
+    let Some(new_id) = created else {
+        return Err((VolumeFailure::Api(Error::InvalidResponse), None));
+    };
+    if let Ok(mut slot) = target.lock() {
+        *slot = Some(new_id.clone());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err((VolumeFailure::Cancelled, Some(new_id)));
+    }
+    if let Ok(mut state) = stage.lock() {
+        *state = VolumeStage::Copying;
+    }
+    let (progress_ref, cancel_ref) = (progress.clone(), cancel.clone());
+    match s3::copy_volume(
+        account_id,
+        secret,
+        (source.location.clone(), source.id.clone()),
+        (target_center.to_owned(), new_id.clone()),
+        progress_ref,
+        cancel_ref,
+    )
+    .await
+    {
+        Ok(_) => Ok(new_id),
+        Err(TransferError::Cancelled) => Err((VolumeFailure::Cancelled, Some(new_id))),
+        Err(error) => Err((VolumeFailure::Transfer(error), Some(new_id))),
     }
 }
 
@@ -236,6 +714,12 @@ async fn relocate(
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::CreatingVolumes;
             }
+            s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+                .await
+                .map_err(|e| (format!("{e:?}"), new_volumes.clone()))?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(("Cancelled".into(), new_volumes));
+            }
             let change = Change::CreateVolume {
                 name: format!("{}-migrated-{}", source.name, index + 1),
                 location: offer.location.id.clone(),
@@ -301,4 +785,210 @@ async fn relocate(
 
 fn format_error(error: Error) -> String {
     format!("{error:?}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runpod_cockpit::runpod::{
+        Pod, Volume,
+        catalog::{Cloud, Location},
+    };
+
+    fn pod() -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "id": "source",
+            "name": "work",
+            "cost": 0.8,
+            "gpu": {"id": "A", "count": 1},
+            "dataCenterId": "EU-CZ-1",
+            "cloud": "SECURE",
+            "status": "EXITED",
+            "actions": ["start", "terminate"],
+            "mounts": {"network": [{"volumeId": "vol1", "path": "/workspace"}]}
+        }))
+        .unwrap()
+    }
+
+    fn volume(location: &str, size: u64) -> Volume {
+        serde_json::from_value(serde_json::json!({
+            "id": "vol1",
+            "name": "models",
+            "size": size,
+            "type": "STANDARD",
+            "dataCenter": location
+        }))
+        .unwrap()
+    }
+
+    fn snapshot(pod: &Pod) -> Snapshot {
+        Snapshot {
+            pods: Ok(vec![pod.clone()]),
+            volumes: Ok(vec![volume("EU-CZ-1", 100)]),
+            balance: Ok(1.),
+        }
+    }
+
+    fn offer(
+        id: &str,
+        location: &str,
+        availability: Stock,
+        hourly: f64,
+        cloud: Cloud,
+        count: u32,
+    ) -> Offer {
+        Offer {
+            id: id.into(),
+            name: id.into(),
+            memory: 24,
+            count,
+            cloud,
+            hourly,
+            location: Location {
+                id: location.into(),
+                name: location.into(),
+                availability,
+            },
+        }
+    }
+
+    #[test]
+    fn ranked_offers_prefers_available_same_site_and_gpu_and_keeps_blocked_offers() {
+        let data = snapshot(&pod());
+        let plan = Plan::available(&pod(), &data).unwrap();
+        let offers = vec![
+            offer("A", "EU-CZ-1", Stock::High, 1.0, Cloud::Secure, 1),
+            offer("B", "EU-CZ-1", Stock::High, 0.8, Cloud::Secure, 1),
+            offer("A", "US-KS-2", Stock::High, 0.9, Cloud::Secure, 1),
+            offer("B", "US-KS-2", Stock::High, 0.7, Cloud::Secure, 1),
+            offer("A", "EU-CZ-1", Stock::None, 0.1, Cloud::Secure, 1),
+            offer("A", "XX-1", Stock::High, 0.2, Cloud::Secure, 1),
+            offer("A", "EU-CZ-1", Stock::High, 0.1, Cloud::Community, 1),
+            offer("A", "", Stock::High, 0.3, Cloud::Secure, 1),
+        ];
+        let ranked = ranked_offers(&plan, &offers);
+        assert_eq!(
+            ranked.iter().map(|item| item.index).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 7, 5, 6]
+        );
+        assert_eq!(
+            ranked.iter().map(|item| item.block).collect::<Vec<_>>(),
+            vec![
+                None,
+                None,
+                None,
+                None,
+                Some(OfferBlock::NoStock),
+                Some(OfferBlock::LocationRequired),
+                Some(OfferBlock::S3Unsupported),
+                Some(OfferBlock::Incompatible),
+            ]
+        );
+        assert_eq!(offer_block(&plan, &offers[0]), None);
+        assert_eq!(
+            offer_block(&plan, &offers[6]),
+            Some(OfferBlock::Incompatible)
+        );
+    }
+
+    #[test]
+    fn volume_blockers_report_attachment_unknown_source_and_size() {
+        let running = snapshot(&{
+            let mut pod = pod();
+            pod.status = "RUNNING".into();
+            pod
+        });
+        assert!(
+            volume_blockers(&volume("EU-CZ-1", 100), &running).contains(&VolumeBlocker::Attached)
+        );
+        let stopped = snapshot(&pod());
+        assert!(
+            stopped
+                .pods
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|pod| pod.uses_volume("vol1"))
+        );
+        assert_eq!(stopped.pods.as_ref().unwrap()[0].status, "EXITED");
+        assert!(volume_blockers(&volume("EU-CZ-1", 100), &stopped).is_empty());
+        let terminated = snapshot(&{
+            let mut pod = pod();
+            pod.status = "TERMINATED".into();
+            pod
+        });
+        assert!(volume_blockers(&volume("EU-CZ-1", 100), &terminated).is_empty());
+        let unknown = Snapshot {
+            pods: Err(Error::Forbidden),
+            volumes: running.volumes.clone(),
+            balance: Ok(1.),
+        };
+        assert!(
+            volume_blockers(&volume("EU-CZ-1", 100), &unknown)
+                .contains(&VolumeBlocker::PodsUnknown)
+        );
+        let empty = Snapshot {
+            pods: Ok(vec![]),
+            volumes: running.volumes.clone(),
+            balance: Ok(1.),
+        };
+        assert!(volume_blockers(&volume("EU-CZ-1", 100), &empty).is_empty());
+        assert_eq!(
+            volume_blockers(&volume("XX-1", 100), &empty),
+            vec![VolumeBlocker::SourceS3Unsupported]
+        );
+        assert_eq!(
+            volume_blockers(&volume("EU-CZ-1", 5), &empty),
+            vec![VolumeBlocker::SizeUnsupported]
+        );
+    }
+
+    #[test]
+    fn target_blockers_exclude_same_unsupported_and_incompatible_centers() {
+        let centers: Vec<Center> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "EU-CZ-1",
+                "name": "EU",
+                "networkVolumeTypes": ["STANDARD"],
+                "networkVolumePrice": {"standardPerGbMonth": 0.1}
+            },
+            {
+                "id": "US-KS-2",
+                "name": "US",
+                "networkVolumeTypes": ["STANDARD"],
+                "networkVolumePrice": {"standardPerGbMonth": 0.1}
+            },
+            {
+                "id": "XX-1",
+                "name": "No S3",
+                "networkVolumeTypes": ["STANDARD"],
+                "networkVolumePrice": {}
+            },
+            {
+                "id": "US-GA-2",
+                "name": "HP only",
+                "networkVolumeTypes": ["HIGH_PERFORMANCE"],
+                "networkVolumePrice": {}
+            }
+        ]))
+        .unwrap();
+        let source = volume("EU-CZ-1", 100);
+        assert_eq!(
+            target_blockers(&source, &centers, "EU-CZ-1"),
+            vec![TargetBlocker::SameLocation]
+        );
+        assert!(target_blockers(&source, &centers, "US-KS-2").is_empty());
+        assert_eq!(
+            target_blockers(&source, &centers, "XX-1"),
+            vec![TargetBlocker::S3Unsupported]
+        );
+        assert_eq!(
+            target_blockers(&source, &centers, "US-GA-2"),
+            vec![TargetBlocker::TierUnsupported]
+        );
+        assert_eq!(
+            target_blockers(&source, &centers, "NO-SUCH"),
+            vec![TargetBlocker::CenterUnavailable]
+        );
+    }
 }

@@ -30,7 +30,7 @@ impl std::fmt::Display for Mount {
     }
 }
 
-fn storage_label(
+pub(super) fn storage_label(
     plan: &runpod_cockpit::runpod::migration::Plan,
     labels: &crate::i18n::Labels,
 ) -> &'static str {

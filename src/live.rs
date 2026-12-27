@@ -12,9 +12,13 @@ pub use editor::{Draft, Edit, Form};
 pub use gpu::{Filter, Finder, Sort};
 use iced::Task;
 pub use images::{ImageEvent, ImagePicker};
+use relocate::{
+    PodMigration, PodStage, VolumeDialogStage, VolumeFailure, VolumeMigration, offer_block,
+};
 use runpod_cockpit::runpod::{
     Error, Snapshot,
     catalog::{Center, Offer},
+    migration::Plan,
     operations::{Action, Change},
 };
 use std::{sync::Arc, time::Instant};
@@ -76,6 +80,35 @@ pub enum Event {
         Arc<std::sync::atomic::AtomicBool>,
         Result<(String, Vec<String>), (String, Vec<String>)>,
     ),
+    MigratePod(String),
+    PodMigrationLoaded {
+        account: String,
+        base: Arc<Snapshot>,
+        pod: String,
+        fresh: Arc<Snapshot>,
+        plan: Option<Box<Plan>>,
+        offers: Result<Arc<Vec<Offer>>, Error>,
+    },
+    PickMigrationOffer(usize),
+    BackToMigrationOffers,
+    ConfirmPodMigration,
+    MigrateStop(String),
+    MigrateVolume(String),
+    VolumeMigrationLoaded {
+        account: String,
+        base: Arc<Snapshot>,
+        volume: String,
+        fresh: Arc<Snapshot>,
+        centers: Result<Arc<Vec<Center>>, Error>,
+    },
+    PickVolumeTarget(String),
+    BackToVolumeTargets,
+    ConfirmVolumeMigration,
+    VolumeMigrationFinished(
+        String,
+        Arc<std::sync::atomic::AtomicBool>,
+        Result<String, (VolumeFailure, Option<String>)>,
+    ),
 }
 
 pub enum Notice {
@@ -91,6 +124,17 @@ pub enum Notice {
     RelocationFailed {
         reason: String,
         volumes: Vec<String>,
+    },
+    VolumeMigrated {
+        source: String,
+        target: String,
+    },
+    VolumeMigrationCancelled {
+        target: Option<String>,
+    },
+    VolumeMigrationFailed {
+        reason: VolumeFailure,
+        target: Option<String>,
     },
     EndpointError,
 }
@@ -140,6 +184,14 @@ impl App {
             return self.update_live(Event::Profiles(profiles::Message::Checked(token, result)));
         }
         if let Event::Profiles(message) = event {
+            if matches!(message, profiles::Message::Confirm) && self.live.transfers.running() {
+                self.live.notice = Some(Notice::Failure(Error::Conflict));
+                return self
+                    .live
+                    .profiles
+                    .update(profiles::Message::Dismiss, None)
+                    .map(profiles::msg);
+            }
             let snapshot = self
                 .accounts
                 .session
@@ -290,6 +342,11 @@ impl App {
                         .cancel
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                if let Some(transfer) = self.live.transfers.volume_active.get(&id) {
+                    transfer
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 return Task::none();
             }
             _ => {}
@@ -341,6 +398,31 @@ impl App {
                 .update(accounts::Event::Refresh)
                 .map(Msg::Account);
         }
+        if let Event::VolumeMigrationFinished(volume, token, result) = event {
+            if !live
+                .transfers
+                .volume_active
+                .get(&volume)
+                .is_some_and(|transfer| Arc::ptr_eq(&transfer.cancel, &token))
+            {
+                return Task::none();
+            }
+            live.transfers.volume_active.remove(&volume);
+            live.notice = Some(match result {
+                Ok(target) => Notice::VolumeMigrated {
+                    source: volume,
+                    target,
+                },
+                Err((VolumeFailure::Cancelled, target)) => {
+                    Notice::VolumeMigrationCancelled { target }
+                }
+                Err((reason, target)) => Notice::VolumeMigrationFailed { reason, target },
+            });
+            return self
+                .accounts
+                .update(accounts::Event::Refresh)
+                .map(Msg::Account);
+        }
         let response = matches!(
             event,
             Event::Offers(_)
@@ -348,6 +430,8 @@ impl App {
                 | Event::Finished(_)
                 | Event::Images(ImageEvent::Loaded(_))
                 | Event::AlternativesLoaded(_)
+                | Event::PodMigrationLoaded { .. }
+                | Event::VolumeMigrationLoaded { .. }
         );
         if let Event::RelocateFinished(pod, token, result) = event {
             if !live
@@ -389,6 +473,8 @@ impl App {
             Event::Tab(tab) => {
                 live.tab = tab;
                 live.editor = None;
+                live.transfers.pod_migration = None;
+                live.transfers.volume_migration = None;
                 if tab == Tab::Profiles {
                     live.profiles.open(&session.account.id);
                 }
@@ -502,10 +588,22 @@ impl App {
                 {
                     return Task::none();
                 }
+                live.transfers.pod_migration = None;
+                live.transfers.volume_migration = None;
                 live.editor = Form::new(draft, &snapshot, &live.finder.offers, &live.centers)
             }
-            Event::Cancel => live.editor = None,
+            Event::Cancel => {
+                live.editor = None;
+                live.transfers.pod_migration = None;
+                live.transfers.volume_migration = None;
+                live.transfers.picking = false;
+            }
             Event::Edit(edit) => {
+                if let Edit::CopyDisk(value) = &edit
+                    && let Some(dialog) = live.transfers.pod_migration.as_mut()
+                {
+                    dialog.copy_disk = *value;
+                }
                 if let Some(form) = &mut live.editor {
                     form.edit(edit, &live.centers);
                 }
@@ -524,6 +622,11 @@ impl App {
                 let Some(change) = live.editor.as_ref().and_then(Form::confirmed) else {
                     return Task::none();
                 };
+                if matches!(&change,Change::Deploy{volume:Some(id),..}|Change::UpdateVolume{id,..}|Change::DeleteVolume{id} if live.transfers.volume_busy(id))
+                {
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                }
                 if !change.valid_for(&snapshot) {
                     if let Some(form) = live.editor.as_mut()
                         && matches!(change, Change::Deploy { .. })
@@ -574,7 +677,13 @@ impl App {
                             if let Some(offer) = replacement {
                                 let copy = plan.disk.is_some()
                                     && live.editor.as_ref().is_some_and(|f| f.copy_disk);
-                                return self.begin_relocate(id.clone(), plan, offer, copy);
+                                return self.begin_relocate(
+                                    id.clone(),
+                                    plan,
+                                    offer,
+                                    copy,
+                                    snapshot.clone(),
+                                );
                             }
                         }
                         live.editor = None;
@@ -623,6 +732,424 @@ impl App {
                 }
             }
             Event::Identity(identity) => live.identities.selected = identity,
+            Event::MigratePod(id) => {
+                if live.transfers.busy(&id) {
+                    return Task::none();
+                }
+                live.editor = None;
+                live.transfers.volume_migration = None;
+                live.transfers.picking = false;
+                live.transfers.pod_migration = Some(PodMigration::loading(id.clone()));
+                live.busy = true;
+                live.notice = None;
+                let client = session.client.clone();
+                let account = session.account.id.clone();
+                let base = snapshot.clone();
+                return Task::perform(
+                    async move {
+                        let fresh = Arc::new(client.snapshot().await);
+                        let plan = fresh
+                            .pods
+                            .as_ref()
+                            .ok()
+                            .and_then(|pods| pods.iter().find(|pod| pod.id == id))
+                            .and_then(|pod| Plan::available(pod, &fresh));
+                        let offers = match &plan {
+                            Some(plan) => client
+                                .offers(plan.cloud, plan.gpu.count)
+                                .await
+                                .map(Arc::new),
+                            None => Ok(Arc::new(Vec::new())),
+                        };
+                        Event::PodMigrationLoaded {
+                            account,
+                            base,
+                            pod: id,
+                            fresh,
+                            plan: plan.map(Box::new),
+                            offers,
+                        }
+                    },
+                    Msg::Live,
+                );
+            }
+            Event::PodMigrationLoaded {
+                account,
+                base,
+                pod,
+                fresh,
+                plan,
+                offers,
+            } => {
+                if let Some(session) = self.accounts.session.as_mut()
+                    && session.account.id == account
+                    && session
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &base))
+                {
+                    session.snapshot = Some(fresh.clone());
+                }
+                let Some(dialog) = live.transfers.pod_migration.as_mut() else {
+                    return Task::none();
+                };
+                if dialog.pod_id != pod {
+                    return Task::none();
+                }
+                dialog.fresh = Some(fresh.clone());
+                dialog.plan = None;
+                dialog.offers = None;
+                dialog.selected = None;
+                dialog.copy_disk = false;
+                dialog.error = None;
+                let mut load_s3 = false;
+                match &fresh.pods {
+                    Err(error) => {
+                        dialog.stage = PodStage::Failed;
+                        dialog.error = Some(*error);
+                    }
+                    Ok(pods) => match pods.iter().find(|item| item.id == pod) {
+                        Some(pod_data) => match plan {
+                            Some(plan) => {
+                                let plan = *plan;
+                                dialog.plan = Some(plan.clone());
+                                match offers {
+                                    Ok(offers) => {
+                                        load_s3 = !plan.mounts.is_empty();
+                                        dialog.offers = Some(offers);
+                                        dialog.stage = PodStage::Choose;
+                                    }
+                                    Err(error) => {
+                                        dialog.stage = PodStage::Failed;
+                                        dialog.error = Some(error);
+                                    }
+                                }
+                            }
+                            None => {
+                                if !matches!(pod_data.status.as_str(), "EXITED" | "ERROR") {
+                                    dialog.stage = PodStage::StopFirst {
+                                        can_stop: pod_data.permits(Action::Stop),
+                                    };
+                                } else if pod_data
+                                    .mounts
+                                    .as_ref()
+                                    .is_some_and(|mounts| !mounts.network.is_empty())
+                                    && let Err(error) = &fresh.volumes
+                                {
+                                    dialog.stage = PodStage::Failed;
+                                    dialog.error = Some(*error);
+                                } else {
+                                    dialog.stage = PodStage::Unavailable;
+                                }
+                            }
+                        },
+                        None => {
+                            dialog.stage = PodStage::Failed;
+                            dialog.error = Some(Error::Conflict);
+                        }
+                    },
+                }
+                if load_s3 && live.transfers.s3_secret.is_none() && !live.transfers.s3_unavailable {
+                    let id = account.clone();
+                    return Task::perform(
+                        async move {
+                            let result =
+                                runpod_cockpit::vault::load_named("runpod-cockpit.s3", id.clone())
+                                    .await;
+                            Event::S3Loaded(id, result)
+                        },
+                        Msg::Live,
+                    );
+                }
+                return Task::none();
+            }
+            Event::PickMigrationOffer(index) => {
+                let Some(dialog) = live.transfers.pod_migration.as_mut() else {
+                    return Task::none();
+                };
+                if dialog.stage != PodStage::Choose {
+                    return Task::none();
+                }
+                let Some(plan) = dialog.plan.as_ref() else {
+                    return Task::none();
+                };
+                let Some(offer) = dialog
+                    .offers
+                    .as_ref()
+                    .and_then(|offers| offers.get(index))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                if offer_block(plan, &offer).is_some() {
+                    return Task::none();
+                }
+                dialog.selected = Some(offer);
+                dialog.copy_disk = false;
+                dialog.stage = PodStage::Confirm;
+            }
+            Event::BackToMigrationOffers => {
+                if let Some(dialog) = live.transfers.pod_migration.as_mut()
+                    && dialog.stage == PodStage::Confirm
+                {
+                    dialog.stage = PodStage::Choose;
+                    dialog.selected = None;
+                    dialog.copy_disk = false;
+                }
+            }
+            Event::ConfirmPodMigration => {
+                let Some(dialog) = live.transfers.pod_migration.as_ref() else {
+                    return Task::none();
+                };
+                if dialog.stage != PodStage::Confirm {
+                    return Task::none();
+                }
+                let (Some(plan), Some(offer), Some(fresh)) = (
+                    dialog.plan.clone(),
+                    dialog.selected.clone(),
+                    dialog.fresh.clone(),
+                ) else {
+                    return Task::none();
+                };
+                if offer_block(&plan, &offer).is_some() {
+                    live.transfers.pod_migration = None;
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                }
+                let current = fresh
+                    .pods
+                    .as_ref()
+                    .ok()
+                    .and_then(|pods| pods.iter().find(|pod| pod.id == dialog.pod_id))
+                    .and_then(|pod| Plan::available(pod, &fresh));
+                if current.as_ref() != Some(&plan) {
+                    live.transfers.pod_migration = None;
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                }
+                if plan.needs_s3(&offer) && live.transfers.s3_secret.is_none() {
+                    live.notice = Some(Notice::MissingS3);
+                    return Task::none();
+                }
+                let copy = plan.disk.is_some() && dialog.copy_disk;
+                let pod_id = dialog.pod_id.clone();
+                live.transfers.pod_migration = None;
+                return self.begin_relocate(pod_id, plan, offer, copy, fresh);
+            }
+            Event::MigrateStop(id) => {
+                let Some(dialog) = live
+                    .transfers
+                    .pod_migration
+                    .as_ref()
+                    .filter(|dialog| dialog.pod_id == id)
+                else {
+                    return Task::none();
+                };
+                let Some(fresh) = dialog.fresh.clone() else {
+                    return Task::none();
+                };
+                let Some(pod) = fresh
+                    .pods
+                    .as_ref()
+                    .ok()
+                    .and_then(|pods| pods.iter().find(|pod| pod.id == id))
+                else {
+                    live.transfers.pod_migration = None;
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                };
+                if !pod.permits(Action::Stop) || live.transfers.busy(&id) {
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                }
+                live.transfers.pod_migration = None;
+                live.editor = Form::new(
+                    Draft::Pod(id, Action::Stop),
+                    &fresh,
+                    &live.finder.offers,
+                    &live.centers,
+                );
+                if live.editor.is_none() {
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                }
+            }
+            Event::MigrateVolume(id) => {
+                if live.transfers.volume_busy(&id) {
+                    return Task::none();
+                }
+                live.editor = None;
+                live.transfers.pod_migration = None;
+                live.transfers.picking = false;
+                live.transfers.volume_migration = Some(VolumeMigration::loading(id.clone()));
+                live.busy = true;
+                live.notice = None;
+                let client = session.client.clone();
+                let account = session.account.id.clone();
+                let base = snapshot.clone();
+                return Task::perform(
+                    async move {
+                        let (snapshot, centers) = tokio::join!(client.snapshot(), client.centers());
+                        Event::VolumeMigrationLoaded {
+                            account,
+                            base,
+                            volume: id,
+                            fresh: Arc::new(snapshot),
+                            centers: centers.map(Arc::new),
+                        }
+                    },
+                    Msg::Live,
+                );
+            }
+            Event::VolumeMigrationLoaded {
+                account,
+                base,
+                volume,
+                fresh,
+                centers,
+            } => {
+                if let Some(session) = self.accounts.session.as_mut()
+                    && session.account.id == account
+                    && session
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &base))
+                {
+                    session.snapshot = Some(fresh.clone());
+                }
+                let Some(dialog) = live.transfers.volume_migration.as_mut() else {
+                    return Task::none();
+                };
+                if dialog.volume_id != volume {
+                    return Task::none();
+                }
+                dialog.fresh = Some(fresh.clone());
+                dialog.selected = None;
+                dialog.error = None;
+                let mut load_s3 = false;
+                match centers {
+                    Ok(centers) => {
+                        dialog.centers = Some(centers);
+                        match &fresh.volumes {
+                            Err(error) => {
+                                dialog.stage = VolumeDialogStage::Failed;
+                                dialog.error = Some(*error);
+                            }
+                            Ok(volumes) => {
+                                if let Some(volume_data) =
+                                    volumes.iter().find(|item| item.id == volume)
+                                {
+                                    dialog.stage = VolumeDialogStage::Ready;
+                                    load_s3 =
+                                        relocate::volume_blockers(volume_data, &fresh).is_empty();
+                                } else {
+                                    dialog.stage = VolumeDialogStage::Failed;
+                                    dialog.error = Some(Error::Conflict);
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        dialog.stage = VolumeDialogStage::Failed;
+                        dialog.error = Some(error);
+                    }
+                }
+                if load_s3 && live.transfers.s3_secret.is_none() && !live.transfers.s3_unavailable {
+                    let id = account.clone();
+                    return Task::perform(
+                        async move {
+                            let result =
+                                runpod_cockpit::vault::load_named("runpod-cockpit.s3", id.clone())
+                                    .await;
+                            Event::S3Loaded(id, result)
+                        },
+                        Msg::Live,
+                    );
+                }
+                return Task::none();
+            }
+            Event::PickVolumeTarget(target) => {
+                let Some(dialog) = live.transfers.volume_migration.as_mut() else {
+                    return Task::none();
+                };
+                if dialog.stage != VolumeDialogStage::Ready {
+                    return Task::none();
+                }
+                let allowed = {
+                    let (Some(fresh), Some(centers)) =
+                        (dialog.fresh.as_deref(), dialog.centers.as_deref())
+                    else {
+                        return Task::none();
+                    };
+                    let Some(volume) = fresh.volumes.as_ref().ok().and_then(|volumes| {
+                        volumes.iter().find(|item| item.id == dialog.volume_id)
+                    }) else {
+                        return Task::none();
+                    };
+                    relocate::volume_blockers(volume, fresh).is_empty()
+                        && relocate::target_blockers(volume, centers, &target).is_empty()
+                };
+                if allowed {
+                    dialog.selected = Some(target);
+                }
+            }
+            Event::BackToVolumeTargets => {
+                if let Some(dialog) = live.transfers.volume_migration.as_mut()
+                    && dialog.stage == VolumeDialogStage::Ready
+                {
+                    dialog.selected = None;
+                }
+            }
+            Event::ConfirmVolumeMigration => {
+                let Some(dialog) = live.transfers.volume_migration.as_ref() else {
+                    return Task::none();
+                };
+                if dialog.stage != VolumeDialogStage::Ready {
+                    return Task::none();
+                }
+                let Some(target) = dialog.selected.clone() else {
+                    return Task::none();
+                };
+                let volume_id = dialog.volume_id.clone();
+                let reviewed = {
+                    let (Some(fresh), Some(centers)) =
+                        (dialog.fresh.as_deref(), dialog.centers.as_deref())
+                    else {
+                        return Task::none();
+                    };
+                    let Some(volume) = fresh.volumes.as_ref().ok().and_then(|volumes| {
+                        volumes.iter().find(|item| item.id == dialog.volume_id)
+                    }) else {
+                        return Task::none();
+                    };
+                    if !relocate::volume_blockers(volume, fresh).is_empty()
+                        || !relocate::target_blockers(volume, centers, &target).is_empty()
+                    {
+                        None
+                    } else {
+                        let price = centers
+                            .iter()
+                            .find(|center| center.id == target)
+                            .and_then(|center| center.monthly_price(&volume.tier, volume.size));
+                        Some((volume.clone(), price))
+                    }
+                };
+                let Some((reviewed_volume, reviewed_price)) = reviewed else {
+                    live.transfers.volume_migration = None;
+                    live.notice = Some(Notice::Failure(Error::Conflict));
+                    return Task::none();
+                };
+                if live.transfers.s3_secret.is_none() {
+                    live.notice = Some(Notice::MissingS3);
+                    return Task::none();
+                }
+                live.transfers.volume_migration = None;
+                return self.begin_volume_migration(
+                    volume_id,
+                    target,
+                    reviewed_volume,
+                    reviewed_price,
+                );
+            }
             Event::Shell(ref id) | Event::Copy(ref id) => {
                 let user = snapshot
                     .pods

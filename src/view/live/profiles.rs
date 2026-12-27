@@ -12,6 +12,7 @@ use crate::{
                 TotalState, TunnelState, VolumeState,
             },
             msg,
+            plugins::{Dialog as PluginDialog, Error as PluginError, Event as PluginEvent},
         },
     },
     view::components::{btn, btn_owned, danger},
@@ -46,6 +47,7 @@ fn title(l: &Labels, action: Action) -> &'static str {
     match action {
         Action::Status => l.profile_check,
         Action::Start => l.start,
+        Action::Switch => l.profile_switch,
         Action::Stop => l.remove_pod,
         Action::Tunnel => l.profile_repair_tunnel,
         Action::Repair => l.fix,
@@ -122,6 +124,9 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
             RED,
         );
     }
+    if b.setup_failed() {
+        return (l.profile_service_failed.into(), RED);
+    }
     if let Some(report) = b.status {
         let (label, color) = match (report.volume, report.pod, report.tunnel, report.total) {
             (VolumeState::Full, ..) => (l.profile_volume_full, RED),
@@ -173,6 +178,93 @@ fn single(value: &str, ink: Color, size: u32) -> Ui<'_> {
 }
 
 impl App {
+    fn plugin_setup<'a>(&'a self, d: &'a PluginDialog) -> Ui<'a> {
+        let l = self.language.labels();
+        let colors = self.design.colors();
+        let send = |event| msg(Message::Plugin(event));
+        let enabled = |event| (!d.busy).then(|| send(event));
+        let saved = &self.live.profiles.plugins.saved;
+        let mut packs = column![].spacing(6);
+        if !saved.is_empty() {
+            packs = packs.push(text(l.plugin_saved).size(15).color(colors.accent));
+        }
+        for (i, item) in saved.iter().enumerate() {
+            packs = packs.push(
+                row![
+                    btn(&item.name, enabled(PluginEvent::Use(i))),
+                    single(item.workspace.to_str().unwrap_or("—"), MUTED, 14),
+                    btn(l.plugin_remove, enabled(PluginEvent::Remove(i)))
+                ]
+                .spacing(8)
+                .align_y(Center),
+            );
+        }
+        if !d.found.is_empty() {
+            packs = packs.push(text(l.plugin_found).size(15).color(colors.accent));
+        }
+        for pack in d.found.iter() {
+            let path = pack.source.to_str().unwrap_or("—");
+            packs = packs.push(
+                row![
+                    btn(&pack.name, enabled(PluginEvent::Source(path.into()))),
+                    single(path, MUTED, 14)
+                ]
+                .spacing(8)
+                .align_y(Center),
+            );
+        }
+        let mut source = text_input(l.plugin_source, &d.source).size(14).padding(7);
+        let mut dest = text_input(l.plugin_workspace, &d.destination)
+            .size(14)
+            .padding(7);
+        if !d.busy {
+            source = source.on_input(|v| msg(Message::Plugin(PluginEvent::Source(v))));
+            dest = dest.on_input(|v| msg(Message::Plugin(PluginEvent::Destination(v))));
+        }
+        let mut form = column![
+            text(l.plugin_add).size(21),
+            scrollable(packs).height(Fill),
+            row![
+                text(l.plugin_source).width(160).size(14),
+                source,
+                btn(l.plugin_browse, enabled(PluginEvent::Browse(false)))
+            ]
+            .spacing(8)
+            .align_y(Center),
+            text(l.plugin_help).size(14).color(MUTED),
+            row![
+                text(l.plugin_workspace).width(160).size(14),
+                dest,
+                btn(l.plugin_browse, enabled(PluginEvent::Browse(true)))
+            ]
+            .spacing(8)
+            .align_y(Center)
+        ]
+        .spacing(10);
+        if let Some(error) = &d.error {
+            form = form.push(
+                text(match error {
+                    PluginError::Invalid => l.plugin_invalid,
+                    PluginError::NotEmpty => l.plugin_not_empty,
+                    PluginError::Io => l.plugin_io,
+                })
+                .color(RED)
+                .size(14),
+            );
+        }
+        let install = (!d.source.trim().is_empty() && !d.destination.trim().is_empty() && !d.busy)
+            .then(|| send(PluginEvent::Install));
+        form = form.push(
+            row![
+                btn(l.cancel, enabled(PluginEvent::Close)),
+                iced::widget::space::horizontal(),
+                btn(if d.busy { l.working } else { l.plugin_install }, install).style(primary)
+            ]
+            .spacing(8),
+        );
+        panel(colors, form).height(Fill).width(Fill).into()
+    }
+
     fn profile_banner(&self, active: Option<&Choice>) -> Ui<'_> {
         let b = &self.live.profiles;
         let l = self.language.labels();
@@ -251,6 +343,7 @@ impl App {
                 }
                 if let Some(status) = b.status {
                     let repair = match status.repair() {
+                        Repair::None if b.setup_failed() => Some((l.fix, msg(Message::Repair))),
                         Repair::None => None,
                         Repair::Volume => {
                             Some((l.open_volumes, Msg::Live(LiveEvent::Tab(Tab::Volumes))))
@@ -281,6 +374,9 @@ impl App {
 
     pub(super) fn live_profiles(&self) -> Ui<'_> {
         let b = &self.live.profiles;
+        if let Some(d) = &b.plugins.dialog {
+            return self.plugin_setup(d);
+        }
         let group = b.current();
         let l = self.language.labels();
         let colors = self.design.colors();
@@ -312,12 +408,39 @@ impl App {
                 .on_input(|v| msg(Message::Root(v)))
                 .on_submit(msg(Message::Load));
         }
+        let pack: Ui<'_> = if !locked && !b.plugins.saved.is_empty() {
+            use crate::live::profiles::plugins::Choice as Pack;
+            let options = b
+                .plugins
+                .saved
+                .iter()
+                .enumerate()
+                .map(|(i, p)| Pack(i, p.name.clone()))
+                .collect::<Vec<_>>();
+            let selected = options
+                .iter()
+                .find(|pack| b.plugins.saved[pack.0].workspace == std::path::Path::new(root))
+                .cloned();
+            pick_list(options, selected, |choice| {
+                msg(Message::Plugin(PluginEvent::Use(choice.0)))
+            })
+            .placeholder(l.plugin_saved)
+            .width(165)
+            .text_size(14)
+            .into()
+        } else {
+            text(l.project_root).size(14).color(MUTED).into()
+        };
         let directory = row![
-            text(l.project_root).size(14).color(MUTED),
+            pack,
             path,
             btn(
                 if loading { l.working } else { l.reload },
                 (!locked && !root.is_empty()).then(|| msg(Message::Load))
+            ),
+            btn(
+                l.plugin_add,
+                (!locked).then(|| msg(Message::Plugin(PluginEvent::Open)))
             )
         ]
         .align_y(Center)
@@ -495,11 +618,35 @@ impl App {
                 Confirm::Stop => (l.profile_stop_question, l.profile_stop_warning),
                 Confirm::InPlace => (l.profile_inplace_question, l.profile_inplace_warning),
             };
-            let submit = btn(l.confirm, Some(msg(Message::Confirm)));
-            column![
+            let submit = btn(l.confirm, b.can_confirm().then(|| msg(Message::Confirm)));
+            let mut form = column![
                 text(question).size(20),
                 text(&profile.id).color(colors.accent),
                 text(warning).color(GOLD),
+            ];
+            if let Some((id, name)) = &b.source {
+                form = form.push(text(format!("Pod: {name} · {id}")));
+            }
+            if *confirm == Confirm::Stop {
+                if let Some((_, name)) = &b.source {
+                    form = form.push(
+                        text_input(name, &b.confirm_name)
+                            .on_input(|v| msg(Message::ConfirmName(v)))
+                            .padding(8),
+                    );
+                } else {
+                    form = form.push(text(l.profile_source_changed).color(RED));
+                }
+            } else if *confirm == Confirm::Start {
+                form = form.push(
+                    text(b.guard_hours.map_or_else(
+                        || l.profile_no_guard.to_owned(),
+                        |hours| l.profile_guard.replace("{hours}", &hours.to_string()),
+                    ))
+                    .size(14),
+                );
+            }
+            form.push(
                 row![
                     btn(l.cancel, Some(msg(Message::Dismiss))),
                     if *confirm == Confirm::Stop {
@@ -508,8 +655,8 @@ impl App {
                         submit.style(primary)
                     }
                 ]
-                .spacing(10)
-            ]
+                .spacing(10),
+            )
         } else if let Some(old) = &b.renaming {
             let mut form = column![
                 text(l.profile_new_name).size(18),
@@ -551,11 +698,24 @@ impl App {
 
 fn failure_text(labels: &crate::i18n::Labels, failure: Failure) -> String {
     match failure {
-        Failure::MissingScript => labels.profile_script_missing.into(),
-        Failure::Launch => labels.profile_launch_failed.into(),
-        Failure::Exit(code) => labels
-            .profile_action_failed
-            .replace("{code}", &code.to_string()),
+        Failure::Workflow(error) => {
+            use runpod_workflows::Failure as Native;
+            match error {
+                Native::Config => labels.profile_script_missing,
+                Native::Ssh | Native::Tunnel => labels.profile_launch_failed,
+                Native::Conflict => labels.profile_source_changed,
+                Native::Capacity => labels.profile_no_gpu,
+                Native::Setup | Native::Service => labels.profile_service_failed,
+                Native::Api(e) => labels.api_error(e),
+                Native::Cancelled => labels.profile_cancelled,
+                Native::Busy | Native::Local => {
+                    return labels
+                        .profile_action_failed
+                        .replace("{code}", &error.to_string());
+                }
+            }
+            .into()
+        }
         Failure::Cancelled => labels.profile_cancelled.into(),
         Failure::Api(error) => labels.api_error(error).into(),
         Failure::Timeout => labels.profile_timeout.into(),

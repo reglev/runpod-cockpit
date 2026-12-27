@@ -1,7 +1,9 @@
 //! Local profiles with explicit project workflow actions. Configuration names
 //! alone never authorize cloud operations; the user confirms every write.
 pub(crate) mod actions;
+pub(crate) mod plugins;
 pub(super) mod probe;
+mod workspace;
 use super::{Event, Msg};
 use crate::settings;
 use actions::{
@@ -25,6 +27,7 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    Plugin(plugins::Event),
     Group(Kind),
     Root(String),
     Load,
@@ -36,6 +39,8 @@ pub enum Message {
     Check,
     AutoCheck,
     Inspect(Arc<()>),
+    Execute(Arc<()>, Box<runpod_workflows::Request>),
+    ConfirmName(String),
     Checked(Arc<()>, Result<ProfileStatus, Failure>),
     Probe,
     Probed(Arc<()>, Option<bool>),
@@ -99,6 +104,7 @@ impl Group {
 }
 
 pub struct Browser {
+    pub plugins: plugins::Plugins,
     probe_token: Option<Arc<()>>,
     last_probe: Option<Instant>,
     pub diagnosing: bool,
@@ -114,6 +120,9 @@ pub struct Browser {
     pub status_error: Option<Failure>,
     pub status_checked: Option<Instant>,
     pub pending: Option<actions::Confirm>,
+    pub source: Option<(String, String)>,
+    pub confirm_name: String,
+    pub guard_hours: Option<u32>,
     pub renaming: Option<String>,
     pub rename_value: String,
     pub rename_error: Option<actions::RenameError>,
@@ -133,6 +142,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            plugins: plugins::Plugins::default(),
             probe_token: None,
             last_probe: None,
             diagnosing: false,
@@ -148,6 +158,9 @@ impl Default for Browser {
             status_error: None,
             status_checked: None,
             pending: None,
+            source: None,
+            confirm_name: String::new(),
+            guard_hours: None,
             renaming: None,
             rename_value: String::new(),
             rename_error: None,
@@ -244,7 +257,13 @@ fn find_conflict(
     let volume_name = profile.volume_name.as_deref()?;
     let volume_ids: Vec<&str> = volumes
         .iter()
-        .filter(|volume| volume.name == volume_name)
+        .filter(|volume| {
+            volume.name == volume_name
+                && profile
+                    .location
+                    .as_ref()
+                    .is_none_or(|site| site == &volume.location)
+        })
         .map(|volume| volume.id.as_str())
         .collect();
     if volume_ids.is_empty() {
@@ -261,9 +280,20 @@ fn find_conflict(
             let other = profiles
                 .iter()
                 .find(|profile| profile.pod_name.as_deref() == Some(pod.name.as_str()));
-            let inplace = other.is_some_and(|other| {
-                config_inplace(root, &profile.id, kind).0 && config_inplace(root, &other.id, kind).0
-            });
+            let inplace = kind == Kind::Llm
+                && other.is_some_and(|other| {
+                    other.volume_name == profile.volume_name
+                        && other.location == profile.location
+                        && [profile, other].iter().all(|item| {
+                            let (enabled, names) = config_inplace(root, &item.id, kind);
+                            enabled
+                                && names.contains(&pod.name)
+                                && profile
+                                    .pod_name
+                                    .as_ref()
+                                    .is_some_and(|name| names.contains(name))
+                        })
+                });
             return Some(actions::Conflict {
                 pod: pod.name.clone(),
                 profile: other.map(|profile| profile.id.clone()),
@@ -275,6 +305,11 @@ fn find_conflict(
 }
 
 impl Browser {
+    pub fn mutating(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.action != Action::Status)
+    }
     pub fn open(&mut self, account: &str) {
         if self.account.as_deref() == Some(account) {
             return;
@@ -287,9 +322,15 @@ impl Browser {
             }),
             ..Group::default()
         };
+        let plugins = plugins::Plugins::load(account);
+        let kind = plugins
+            .saved
+            .last()
+            .map_or(Kind::Llm, plugins::Plugin::kind);
         *self = Self {
             account: Some(account.into()),
-            kind: Kind::Llm,
+            plugins,
+            kind,
             llm: group(Kind::Llm, "../runpod-llm"),
             comfy: group(Kind::Comfyui, "../runpod-comfyui"),
             ..Self::default()
@@ -478,7 +519,9 @@ impl Browser {
         self.renaming = None;
         self.retry_wait = None;
         if !quiet {
-            self.conflict = None;
+            if action != Action::Status {
+                self.conflict = None;
+            }
             self.volume_help = false;
             self.renamed = None;
             self.logs.clear();
@@ -487,19 +530,60 @@ impl Browser {
         if action == Action::Status {
             return Task::done(Message::Inspect(token));
         }
-        let script_profile = if kind == Kind::Llm && profile.id == "@root" {
-            "config.env".to_owned()
-        } else {
-            profile.id.clone()
+        use runpod_workflows::Action as Native;
+        let action = match action {
+            Action::Start => Native::Start,
+            Action::Switch => Native::Switch,
+            Action::Repair => Native::Repair,
+            Action::Tunnel => Native::Tunnel,
+            Action::Stop => Native::Stop,
+            Action::Status => unreachable!(),
         };
-        actions::launch(
-            token,
+        let request = runpod_workflows::Request {
             root,
-            script_profile,
+            kind,
+            profile: profile.id,
             action,
-            self.retry && action.retryable(),
-            self.delay,
-            cancel,
+            source: self.source.take(),
+        };
+        Task::done(Message::Execute(token, Box::new(request)))
+    }
+
+    fn review_source(&mut self, name: Option<&str>, snapshot: Option<&Snapshot>) {
+        self.confirm_name.clear();
+        self.source = snapshot
+            .and_then(|s| s.pods.as_ref().ok())
+            .and_then(|pods| {
+                let mut matches = pods.iter().filter(|p| Some(p.name.as_str()) == name);
+                let pod = matches.next()?;
+                matches
+                    .next()
+                    .is_none()
+                    .then(|| (pod.id.clone(), pod.name.clone()))
+            });
+        self.guard_hours = self.selected_context().and_then(|(kind, p, root)| {
+            runpod_workflows::guard_hours(&root, kind, &p.id)
+                .ok()
+                .flatten()
+        });
+    }
+
+    pub fn can_confirm(&self) -> bool {
+        match self.pending {
+            Some(actions::Confirm::Stop) => self
+                .source
+                .as_ref()
+                .is_some_and(|(_, name)| !name.is_empty() && self.confirm_name == *name),
+            Some(actions::Confirm::InPlace) => self.source.is_some(),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    pub fn setup_failed(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some((_, Err(Failure::Workflow(runpod_workflows::Failure::Setup))))
         )
     }
 
@@ -528,6 +612,7 @@ impl Browser {
             return Task::none();
         };
         self.cancel_status_check();
+        self.review_source(profile.pod_name.as_deref(), snapshot);
         if action != Action::Stop
             && let Some(conflict) = find_conflict(
                 &profile,
@@ -556,10 +641,25 @@ impl Browser {
     }
 
     pub fn due(&self, now: Instant) -> Option<Message> {
+        if self.plugins.dialog.is_some() {
+            return None;
+        }
+        let group = self.current();
+        if group.data.is_none()
+            && !group.failed
+            && group.loading.is_none()
+            && self.running.is_none()
+            && self
+                .plugins
+                .saved
+                .iter()
+                .any(|p| p.kind() == self.kind && p.workspace == Path::new(&group.selection.root))
+        {
+            return Some(Message::Load);
+        }
         if !self.auto
             || !self.trusted
             || self.current().loading.is_some()
-            || self.conflict.is_some()
             || self.running.is_some()
             || self.pending.is_some()
             || self.renaming.is_some()
@@ -596,6 +696,16 @@ impl Browser {
             .as_ref()
             .is_some_and(|running| running.action != Action::Status);
         match message {
+            Message::Plugin(event)
+                if !busy
+                    && self.pending.is_none()
+                    && self.renaming.is_none()
+                    && self.current().loading.is_none() =>
+            {
+                return self.plugin_event(event, &account);
+            }
+            Message::Plugin(_) => return Task::none(),
+            _ if self.plugins.dialog.is_some() => return Task::none(),
             Message::Group(k) if !busy && self.pending.is_none() && self.renaming.is_none() => {
                 self.cancel_status_check();
                 self.kind = k;
@@ -738,6 +848,9 @@ impl Browser {
                     return Task::none();
                 };
                 return match status.repair() {
+                    actions::Repair::None if self.setup_failed() => {
+                        self.request_start(Action::Repair, snapshot)
+                    }
                     actions::Repair::None => Task::none(),
                     actions::Repair::Volume => {
                         self.volume_help = true;
@@ -760,7 +873,22 @@ impl Browser {
                 }
                 return Task::none();
             }
-            Message::Confirm if !busy => {
+            Message::ConfirmName(value) if self.pending == Some(actions::Confirm::Stop) => {
+                self.confirm_name = value;
+                return Task::none();
+            }
+            Message::ConfirmName(_) => return Task::none(),
+            Message::Confirm if !busy && self.can_confirm() => {
+                if let Some((id, name)) = &self.source
+                    && !snapshot
+                        .and_then(|s| s.pods.as_ref().ok())
+                        .is_some_and(|pods| pods.iter().any(|p| p.id == *id && p.name == *name))
+                {
+                    self.pending = None;
+                    self.status_error =
+                        Some(Failure::Workflow(runpod_workflows::Failure::Conflict));
+                    return Task::none();
+                }
                 let Some(confirm) = self.pending.take() else {
                     return Task::none();
                 };
@@ -771,9 +899,8 @@ impl Browser {
                     return Task::none();
                 }
                 return match confirm {
-                    actions::Confirm::Start | actions::Confirm::InPlace => {
-                        self.start_action(Action::Start, false)
-                    }
+                    actions::Confirm::InPlace => self.start_action(Action::Switch, false),
+                    actions::Confirm::Start => self.start_action(Action::Start, false),
                     actions::Confirm::Repair => self.start_action(Action::Repair, false),
                     actions::Confirm::Tunnel => self.start_action(Action::Tunnel, false),
                     actions::Confirm::Stop => self.start_action(Action::Stop, false),
@@ -798,12 +925,14 @@ impl Browser {
                 return Task::none();
             }
             Message::InPlace if !busy => {
+                self.cancel_status_check();
                 if self
                     .conflict
                     .as_ref()
                     .is_some_and(|conflict| conflict.inplace)
                 {
-                    self.conflict = None;
+                    let name = self.conflict.take().map(|c| c.pod);
+                    self.review_source(name.as_deref(), snapshot);
                     self.pending = Some(actions::Confirm::InPlace);
                 }
                 return Task::none();
@@ -911,7 +1040,7 @@ impl Browser {
                 }
                 return Task::none();
             }
-            Message::Inspect(_) => return Task::none(), // Dispatched with the authenticated client by App.
+            Message::Inspect(_) | Message::Execute(..) => return Task::none(), // Dispatched with the authenticated client by App.
             Message::Checked(token, result) => {
                 if !self.running.as_ref().is_some_and(|r| {
                     r.action == Action::Status
@@ -927,6 +1056,11 @@ impl Browser {
                 self.status_checked = Some(now);
                 self.status = result.ok();
                 self.status_error = result.err();
+                self.conflict = if self.status.is_some_and(|r| r.pod == PodState::Stopped) {
+                    self.selected_conflict(snapshot)
+                } else {
+                    None
+                };
                 if !running.quiet {
                     self.log_status = Some((running.started.elapsed(), result));
                     self.outcome = Some((Action::Status, result.map(|_| ())));
@@ -1070,6 +1204,108 @@ mod tests {
     }
 
     #[test]
+    fn stop_confirm_rejects_wrong_name_missing_source_and_changed_source_id() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = |id: &str, name: &str| Snapshot {
+            pods: Ok(vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "status": "RUNNING",
+                    "cost": 0.0,
+                    "mounts": {"network": []}
+                }))
+                .unwrap(),
+            ]),
+            volumes: Ok(vec![]),
+            balance: Ok(0.0),
+        };
+        let make_browser = || {
+            browser(
+                root.path(),
+                vec![profile("selected", "pod-selected", "shared")],
+                "selected",
+            )
+        };
+
+        let live = snapshot("pod-selected-id", "pod-selected");
+        let mut browser = make_browser();
+        let _ = browser.update(Message::Stop, Some(&live));
+        assert_eq!(browser.pending, Some(actions::Confirm::Stop));
+        assert!(!browser.can_confirm(), "empty name must stay disabled");
+        let _ = browser.update(Message::ConfirmName("wrong-pod".into()), None);
+        assert!(!browser.can_confirm(), "wrong name must stay disabled");
+        let task = browser.update(Message::Confirm, Some(&live));
+        assert_eq!(task.units(), 0, "wrong name must not launch a task");
+        assert!(browser.running.is_none());
+        assert!(browser.outcome.is_none());
+        assert_eq!(browser.pending, Some(actions::Confirm::Stop));
+
+        let other = snapshot("other-id", "other-pod");
+        for source in [None, Some(&other)] {
+            let mut browser = make_browser();
+            let _ = browser.update(Message::Stop, source);
+            assert_eq!(browser.pending, Some(actions::Confirm::Stop));
+            let _ = browser.update(Message::ConfirmName("pod-selected".into()), None);
+            assert!(
+                !browser.can_confirm(),
+                "missing source must stay disabled even with matching typed name"
+            );
+            let task = browser.update(Message::Confirm, Some(&live));
+            assert_eq!(task.units(), 0, "missing source must not launch a task");
+            assert!(browser.running.is_none());
+            assert!(browser.outcome.is_none());
+        }
+
+        let ambiguous = Snapshot {
+            pods: Ok(vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "pod-selected-id-1",
+                    "name": "pod-selected",
+                    "status": "RUNNING",
+                    "cost": 0.0,
+                    "mounts": {"network": []}
+                }))
+                .unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "id": "pod-selected-id-2",
+                    "name": "pod-selected",
+                    "status": "RUNNING",
+                    "cost": 0.0,
+                    "mounts": {"network": []}
+                }))
+                .unwrap(),
+            ]),
+            volumes: Ok(vec![]),
+            balance: Ok(0.0),
+        };
+        let mut browser = make_browser();
+        let _ = browser.update(Message::Stop, Some(&ambiguous));
+        assert!(browser.source.is_none());
+        let _ = browser.update(Message::ConfirmName("pod-selected".into()), None);
+        assert!(!browser.can_confirm());
+        let task = browser.update(Message::Confirm, Some(&ambiguous));
+        assert_eq!(task.units(), 0);
+        assert!(browser.running.is_none());
+        assert!(browser.outcome.is_none());
+
+        let mut browser = make_browser();
+        let _ = browser.update(Message::Stop, Some(&live));
+        let _ = browser.update(Message::ConfirmName("pod-selected".into()), None);
+        assert!(browser.can_confirm());
+        let changed = snapshot("pod-selected-new-id", "pod-selected");
+        let task = browser.update(Message::Confirm, Some(&changed));
+        assert_eq!(task.units(), 0, "changed source must not launch a task");
+        assert!(browser.running.is_none());
+        assert!(browser.outcome.is_none());
+        assert_eq!(browser.pending, None);
+        assert_eq!(
+            browser.status_error,
+            Some(Failure::Workflow(runpod_workflows::Failure::Conflict))
+        );
+    }
+
+    #[test]
     fn start_detects_volume_conflict_without_pending_confirmation() {
         let root = tempfile::tempdir().unwrap();
         let mut browser = browser(
@@ -1102,7 +1338,9 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("config.env"),
-                format!("POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\n"),
+                format!(
+                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\nINPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
+                ),
             )
             .unwrap();
         }
@@ -1129,6 +1367,54 @@ mod tests {
         let _ = browser.update(Message::SelectActive, None);
         assert_eq!(browser.current().selection.id.as_deref(), Some("active"));
         assert_eq!(browser.conflict, None);
+    }
+
+    #[test]
+    fn stopped_status_check_sets_inplace_conflict_without_start_and_auto_refresh_survives() {
+        let root = tempfile::tempdir().unwrap();
+        for (id, pod) in [("selected", "pod-selected"), ("active", "pod-active")] {
+            let dir = root.path().join("conf").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("config.env"),
+                format!(
+                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\nINPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
+                ),
+            )
+            .unwrap();
+        }
+        let profiles = catalog(root.path(), Kind::Llm).unwrap().profiles;
+        let mut browser = browser(root.path(), profiles, "selected");
+        browser.trusted = true;
+        let snapshot = active_snapshot();
+        let report = ProfileStatus {
+            volume: VolumeState::Ready,
+            pod: PodState::Stopped,
+            tunnel: TunnelState::NotRequired,
+            total: TotalState::NotReady,
+        };
+
+        let _ = browser.update(Message::Check, None);
+        let token = browser.running.as_ref().unwrap().token.clone();
+        let _ = browser.update(Message::Checked(token, Ok(report)), Some(&snapshot));
+
+        assert!(browser.running.is_none());
+        assert_eq!(browser.pending, None);
+        assert_eq!(
+            browser.conflict,
+            Some(actions::Conflict {
+                pod: "pod-active".into(),
+                profile: Some("active".into()),
+                inplace: true,
+            }),
+            "native stopped status check should detect the compatible active sibling"
+        );
+        let checked = browser.status_checked.expect("status check timestamp");
+        assert!(
+            browser
+                .due(checked + AUTO_INTERVAL)
+                .is_some_and(|message| { matches!(message, Message::AutoCheck) })
+        );
     }
 
     #[test]

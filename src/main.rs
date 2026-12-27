@@ -35,6 +35,9 @@ fn logo() -> image::RgbaImage {
         .into_rgba8()
 }
 fn main() -> iced::Result {
+    if runpod_workflows::tunnel_helper() {
+        return Ok(());
+    }
     let arg = std::env::args_os().nth(1);
     let option = arg.as_deref().and_then(std::ffi::OsStr::to_str);
     if matches!(option, Some("--version" | "-V" | "--help" | "-h")) {

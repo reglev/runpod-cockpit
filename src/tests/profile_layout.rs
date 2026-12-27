@@ -49,6 +49,17 @@ fn synthetic_logs() -> VecDeque<String> {
         .collect()
 }
 
+fn studio_pod() -> runpod_cockpit::runpod::Pod {
+    serde_json::from_value(serde_json::json!({
+        "id": "studio-pod-id",
+        "name": "studio-pod",
+        "status": "RUNNING",
+        "cost": 0.0,
+        "mounts": {"network": [{"volumeId": "studio-models", "path": "/workspace"}]}
+    }))
+    .unwrap()
+}
+
 fn profiles_app(language: Language) -> App {
     profiles_app_with_pods(language, Vec::new())
 }
@@ -168,6 +179,23 @@ fn apply_offline(app: &mut App, message: Msg, case: &str) {
     );
 }
 
+fn assert_confirm_disabled(app: &mut App, size: Size, label: &str, case: &str) {
+    assert!(
+        !app.live.profiles.can_confirm(),
+        "{case}: Confirm should be disabled"
+    );
+    let mut ui = screen(app, size);
+    let target = ui
+        .click(label)
+        .unwrap_or_else(|error| panic!("{case}: cannot find {label:?}: {error:?}"));
+    assert_on_screen(&target, size, label, case);
+    let messages: Vec<Msg> = ui.into_messages().collect();
+    assert!(
+        messages.is_empty(),
+        "{case}: disabled {label:?} emitted {messages:?}"
+    );
+}
+
 fn profile_message(message: Msg) -> live::profiles::Message {
     match message {
         Msg::Live(live::Event::Profiles(message)) => message,
@@ -180,7 +208,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
     for language in Language::ALL {
         for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
             let case = format!("{language:?} {}x{}", size.width, size.height);
-            let mut app = profiles_app(language);
+            let mut app = profiles_app_with_pods(language, vec![studio_pod()]);
             app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
                 volume: live::profiles::actions::VolumeState::Ready,
                 pod: live::profiles::actions::PodState::RunningUnresponsive,
@@ -201,7 +229,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             }
 
             // Start only opens confirmation. Confirm must not be applied here:
-            // that would launch the local profile script.
+            // that would authorize a live workflow.
             let message = click_capture(&mut app, size, labels.start, &case);
             assert!(
                 matches!(
@@ -249,6 +277,20 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: remove_pod should wait for confirmation"
             );
             assert_text_visible(&app, size, labels.profile_stop_question, &case);
+            assert_confirm_disabled(&mut app, size, labels.confirm, &case);
+            let message = Msg::Live(live::Event::Profiles(live::profiles::Message::ConfirmName(
+                "wrong-pod".into(),
+            )));
+            apply_offline(&mut app, message, &case);
+            assert_confirm_disabled(&mut app, size, labels.confirm, &case);
+            let message = Msg::Live(live::Event::Profiles(live::profiles::Message::ConfirmName(
+                "studio-pod".into(),
+            )));
+            apply_offline(&mut app, message, &case);
+            assert!(
+                app.live.profiles.can_confirm(),
+                "{case}: matching pod name should enable Stop confirmation"
+            );
             let message = click_capture(&mut app, size, labels.confirm, &case);
             assert!(
                 matches!(profile_message(message), live::profiles::Message::Confirm),
@@ -291,7 +333,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             apply_offline(&mut app, message, &case);
             assert!(app.live.profiles.renaming.is_none());
 
-            // A real check would spawn the project script, so only verify the
+            // A real check would contact Runpod, so only verify the
             // rendered control and its message.
             let message = click_capture(&mut app, size, labels.profile_check, &case);
             assert!(
@@ -467,5 +509,75 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
             );
             assert_text_visible(&app, size, labels.profile_tunnel_warning, &case);
         }
+    }
+}
+
+#[test]
+fn live_profiles_plugin_dialog_fits_and_waits_for_source_and_workspace_in_all_languages() {
+    let size = Size::new(860., 640.);
+    for language in Language::ALL {
+        let case = format!("{language:?} 860x640");
+        let mut app = profiles_app(language);
+        let labels = language.labels();
+
+        let message = click_capture(&mut app, size, labels.plugin_add, &case);
+        assert!(
+            matches!(
+                profile_message(message.clone()),
+                live::profiles::Message::Plugin(live::profiles::plugins::Event::Open)
+            ),
+            "{case}: add plugin emitted {message:?}"
+        );
+        // Opening starts discovery in the returned task. Dropping it keeps the
+        // test offline and avoids running filesystem or directory work.
+        let _ = app.update(message);
+        assert!(
+            app.live.profiles.plugins.dialog.is_some(),
+            "{case}: add plugin did not open the dialog"
+        );
+
+        for label in [
+            labels.plugin_source,
+            labels.plugin_workspace,
+            labels.cancel,
+            labels.plugin_install,
+        ] {
+            assert_text_visible(&app, size, label, &case);
+        }
+
+        let assert_install_disabled = |app: &mut App, case: &str| {
+            let mut ui = screen(app, size);
+            let target = ui.click(labels.plugin_install).unwrap_or_else(|error| {
+                panic!("{case}: cannot find {:?}: {error:?}", labels.plugin_install)
+            });
+            assert_on_screen(&target, size, labels.plugin_install, case);
+            let messages: Vec<Msg> = ui.into_messages().collect();
+            assert!(
+                messages.is_empty(),
+                "{case}: disabled install emitted {messages:?}"
+            );
+        };
+        assert_install_disabled(&mut app, &case);
+
+        let source = Msg::Live(live::Event::Profiles(live::profiles::Message::Plugin(
+            live::profiles::plugins::Event::Source("/synthetic/plugin".into()),
+        )));
+        apply_offline(&mut app, source, &case);
+        assert_install_disabled(&mut app, &case);
+
+        let destination = Msg::Live(live::Event::Profiles(live::profiles::Message::Plugin(
+            live::profiles::plugins::Event::Destination("/synthetic/workspace".into()),
+        )));
+        apply_offline(&mut app, destination, &case);
+
+        let message = click_capture(&mut app, size, labels.plugin_install, &case);
+        assert!(
+            matches!(
+                profile_message(message),
+                live::profiles::Message::Plugin(live::profiles::plugins::Event::Install)
+            ),
+            "{case}: install emitted the wrong action"
+        );
+        // Do not apply Install: that would start real workspace setup.
     }
 }

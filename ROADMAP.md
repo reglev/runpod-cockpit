@@ -8,8 +8,8 @@
 |---|---|---|
 | M0 | `runpod-rs`: gemeinsame Profiltypen, Katalog v1 und lokaler Leser | Schemas für Aktionen, Fortschritt, Fehler und Versionsverhandlung |
 | M1 | `runpod-rs` mit `runpod-core`, `runpod-plugin-api`, `runpod-profile-cli` und `rp`; `runpod-llm` und `runpod-comfyui` binden eine feste Revision ein und liefern eigene Binaries. | Releases und Authentifizierung der privaten Abhängigkeit für CI klären, Dienst- und Tunnelprüfung |
-| M2 | Native Ansicht für die beiden eingebauten Gruppen, Auswahl je Konto und Projekt, explizites Laden. Der eingebaute Leser benötigt keinen Kindprozess. | Externe Manifestregistrierung, Prozessadapter und bestätigte Zuordnung über Ressourcen-IDs |
-| M3/M4 | Im Branch `feature/profile-actions`: Profilkatalog, Umbenennen, Pod- und Volume-Zuordnung, HTTP-Dienstprüfung und Tunnelüberwachung nativ in Rust. Start, Reparatur, In-place-Wechsel und Stopp nutzen noch Projekt-Skripte. | Dienstprüfung mit den CLIs teilen. Tunnelverwaltung, Provisionierung, Engine-Wechsel und Stopp einschließlich Kostenwächter in Rust umsetzen. Bash und `runpodctl` aus dem Cockpit-Aktionspfad entfernen. |
+| M2 | Manifestbasierte [Profilpakete](docs/PLUGINS.md) für LLM und ComfyUI mit eigenem Workspace pro Konto. | Versionsverhandlung für zusätzliche Laufzeiten |
+| M3/M4 | Profilkatalog, Umbenennen, Pod- und Volume-Zuordnung, HTTP-Dienstprüfung und Tunnelüberwachung nativ in Rust. Start, Reparatur, In-place-Wechsel und Stopp über `runpod-workflows` mit System-OpenSSH, ohne lokale Shell. | End-to-End-Tests mit echten Ressourcen pro Betriebssystem und Engine, einschließlich `stopAt` und S3-Kopie. |
 | M5 | Geplant | Native Pakete auf allen Zielplattformen prüfen |
 
 Die gemeinsamen Bibliotheken liegen in `reglev/runpod-rs`. Das Cockpit und die Projekt-Repositories hängen über Git-Revisionen davon ab; lokal ist kein gemeinsamer Workspace nötig. Die Manifests in `runpod-llm` und `runpod-comfyui` beschreiben die spätere Paketstruktur und lösen noch keine Programmausführung aus. Die Repositories sind privat; CI und andere Rechner benötigen deshalb Zugriff auf `runpod-rs`.
@@ -32,7 +32,7 @@ Cockpit und Profil-CLIs greifen über `runpod-core` direkt auf die API zu. Dadur
 
 ## Architekturentscheidung
 
-Jedes Projekt liefert eine eigenständig installierbare CLI und ein kleines `runpod-plugin.toml`. Das Cockpit startet die CLI als lokalen Prozess und zeigt deren strukturierte Ergebnisse nativ in iced an. Dieselben Befehle funktionieren im Terminal, in Skripten und in CI ohne installiertes Cockpit. Keine laufende Desktop-App, kein zentraler HTTP-Server und keine dynamische Rust-Bibliothek erforderlich.
+Jedes Projekt liefert eine eigenständig installierbare CLI und ein kleines `runpod-plugin.toml`. Das Cockpit verwendet für bekannte Profilfamilien direkt denselben Rust-Controller wie die CLI. Externe Prozessadapter sind eine spätere Ausbaustufe. Dieselben Befehle funktionieren im Terminal, in Skripten und in CI ohne installiertes Cockpit. Keine laufende Desktop-App, kein zentraler HTTP-Server und keine dynamische Rust-Bibliothek erforderlich.
 
 **Vereinheitlichen:** Befehle, Profilidentität, Zustände, Fehler, Fortschritt und die Bedeutung von Aktionen. **Projektspezifisch lassen:** Konfigurationsformat, Engines, Modellbereitstellung, Tunnel, Workflows und Batchverarbeitung. Bestehende Profile bleiben an ihrem Ort.
 

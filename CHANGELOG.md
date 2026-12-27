@@ -2,6 +2,14 @@
 
 Die Versionen folgen [Semantic Versioning](https://semver.org/lang/de/). Die frühere Python-Version ist als [`python-final`](https://github.com/reglev/runpod-cockpit/tree/python-final) archiviert.
 
+## Noch nicht veröffentlicht
+
+- Lokale Profilpakete über `runpod-plugin.toml` hinzufügen, Arbeitsbereich wählen und die Zuordnung pro Konto speichern.
+- Native Start-, Reparatur- und Stoppabläufe für LLM und ComfyUI mit System-OpenSSH. Der konfigurierte Kostenschutz verwendet Runpods `stopAt` statt eines lokalen Timers.
+- Laufende Profile markieren und direkt aus dem Statusbanner öffnen. Der Tunnel wird zwischen den vollständigen Statusprüfungen überwacht.
+- Kompatible LLM-Engines nach Bestätigung auf demselben Pod wechseln. Pod-Entfernung nur nach Eingabe des angezeigten Namens.
+- Migration direkt am Pod mit verfügbaren Zielangeboten oder separat am Network Volume mit Standortwahl und S3-Kopie. Die Quelle bleibt erhalten.
+
 ## [0.1.0] – 2026-12-27
 
 Erste versionierte Rust-Ausgabe von Runpod Cockpit.

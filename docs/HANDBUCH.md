@@ -53,6 +53,10 @@ verfügbare Zeile das Formular zur Pod-Erstellung.
 Im Demomodus stehen Strg+P, Strg+N und Strg+R zur Verfügung. Offene
 Dialoge haben Vorrang vor Tastenkürzeln.
 
+- **Profilpakete:** **Profile → Plugin hinzufügen** öffnet die lokalen
+  [Profilpakete](PLUGINS.md). Wähle zuerst den Plugin-Ordner und danach
+  den Speicherort für deine bearbeitbaren Profile. **Deregistrieren** entfernt
+  die Zuordnung aus dem Cockpit, ohne Dateien oder Cloud-Ressourcen zu löschen.
 - **Live-Profile:** Der Tab **Profile** (Strg+L, unter macOS Cmd+L) liest
   lokale Projektkonfigurationen über den gemeinsamen integrierten Rust-Leser.
   Nach Eingabe des Pfads im Feld **Projektverzeichnis** (z. B.
@@ -73,22 +77,27 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Bei aktivierter Automatik prüft es im Profil-Tab den bereiten Tunnel des
   ausgewählten Profils zwischen den vollständigen Prüfungen alle fünf Sekunden.
   Antwortet der Dienst nicht, startet sofort eine vollständige Diagnose.
-  **Starten** und **Problem beheben**
-  führen nach Bestätigung das vorhandene Projekt-Skript `up.sh --conf` aus;
-  **Tunnel reparieren** verbindet nach Bestätigung mit `--tunnel-only` nur
-  den SSH-Tunnel neu. **Stoppen (Pod
-  entfernen)** ruft `down.sh --conf` auf und löscht den Pod, nicht das Volume.
-  **Umbenennen** ändert `conf/<name>/` samt `.active-conf`. Während einer
-  Aktion zeigt das Cockpit Phase, Versuch, verstrichene Zeit, Live-Logs und
-  Exit-Code; **Abbrechen** beendet den lokalen Prozess, bereits erstellte
-  Cloud-Ressourcen können aber weiterlaufen. Bei GPU-Mangel kann der Start
-  wiederholt werden. Ein anderes Profil auf demselben Volume blockiert den
-  Start; bei kompatiblen In-place-Profilen ist der bestätigte Wechsel im
-  vorhandenen Pod möglich.
-  Start, Reparatur und Stopp benötigen die bisherigen Projekt-Skripte und deren lokale
-  Werkzeuge (`bash`, `runpodctl`, `jq`, `curl`, SSH), derzeit unter Linux und
-  macOS. Automatische Statusprüfungen starten, sobald das Projektverzeichnis
-  ausdrücklich geladen wurde. Die Profile im Demomodus bleiben simuliert.
+- **Start und Reparatur:** Das Cockpit und die beiden Profil-CLIs verwenden
+  denselben Rust-Controller `runpod-workflows` und die Runpod-API. Lokal sind
+  keine Bash-Skripte, `jq`, `curl` oder `runpodctl` nötig. Benötigt werden
+  System-OpenSSH und ein zum Konto passender SSH-Schlüssel. Nur der entfernte
+  Linux-Pod führt die Einrichtung mit Bash aus. **Starten** kann kostenpflichtige
+  Ressourcen anlegen. Verwendet werden der konfigurierte Standort und GPU-Typ.
+  Nur bei eindeutig fehlender Kapazität wird ein Start optional wiederholt.
+  `COST_GUARD_HOURS` plant bei Neuerstellung oder erneutem Start eines
+  gestoppten Pods einen serverseitigen Stopp (`stopAt`). Ein bereits laufender
+  Pod behält seine bisherige Frist. Der Stopp löscht nichts; Speicher kostet weiter.
+  Vorhandene Timer der alten Shell-Skripte bleiben unabhängig davon aktiv.
+  **Tunnel reparieren** verbindet nur den SSH-Tunnel. Bei nicht erreichbarem
+  Dienst bietet das Cockpit **Problem beheben** an. Beide Aktionen benötigen
+  eine Bestätigung. Für einen Engine-Wechsel müssen Quell- und Zielprofil
+  denselben Pod-Wechsel erlauben und dasselbe Volume verwenden. Das Cockpit
+  benennt den Pod erst nach erfolgreicher Dienstprüfung um.
+- **Stoppen (Pod entfernen)** verlangt den angezeigten Pod-Namen. Vor dem
+  Entfernen prüft das Cockpit ID, Namen und Volume erneut. Das Network Volume
+  bleibt erhalten. **Umbenennen** ändert `conf/<name>/` samt `.active-conf`.
+  **Abbrechen** beendet den lokalen Ablauf. Bereits erstellte Cloud-Ressourcen
+  und auf dem Pod gestartete Prozesse können weiterlaufen.
 - **GPU-Verfügbarkeit:** nach Modell und Standort suchen, z. B. `4090 EU`.
   Secure/Community und Anzahl bestimmen die angefragte Konfiguration. VRAM
   gilt pro GPU, der Listenpreis pro Stunde für alle gewählten GPUs zusammen.
@@ -140,7 +149,16 @@ Dialoge haben Vorrang vor Tastenkürzeln.
   Global Volumes dürfen nicht von einem anderen aktiven Pod genutzt werden.
   Sie wechselt weder das Rechenzentrum noch den GPU-Typ und löscht weder Pods
   noch Volumes.
-- **Migration / GPU wählen:** Im Startdialog öffnet **Migrieren / GPU wählen**
+- **Direkte Migration:** In **Pods** kann die Zielauswahl unabhängig von einem
+  fehlgeschlagenen Start geöffnet werden. Bei laufenden Pods zuerst die
+  Schreibzugriffe beenden und den Pod stoppen (nicht entfernen). Prüfe die
+  Empfehlung anhand des aktuellen Bestands oder wähle GPU und Standort selbst.
+  Unter **Volumes** kann ein Network Volume auch ohne Pod in ein anderes
+  unterstütztes Rechenzentrum kopiert werden. Beide Standorte müssen S3
+  unterstützen. Das Cockpit prüft vor der Anlage des Ziels den S3-Lesezugriff
+  auf die Quelle. Das Ziel ist ein neues kostenpflichtiges Volume; aktualisiere
+  nach erfolgreicher Prüfung ggf. dein Profil auf den neuen Namen und Standort.
+- **Migration / GPU wählen:** Auch im Startdialog öffnet **Migrieren / GPU wählen**
   die Zielauswahl. Das Cockpit übernimmt die Containerkonfiguration und wählt
   das Verfahren anhand des tatsächlichen Speichers. Der Quell-Pod und seine
   Volumes bleiben immer erhalten. Die explizite Zielauswahl zeigt alle
@@ -253,7 +271,6 @@ Die eigenständigen Programme liegen in ihren Projekt-Repositorys:
 # LLM-Profil-CLI
 git clone git@github.com:reglev/runpod-llm.git
 cd runpod-llm
-git switch feature/rust-cli
 cargo run --release --locked -- --root . --json profiles list
 cd ..
 
@@ -269,9 +286,10 @@ cd runpod-rs
 cargo run --release -p rp -- accounts list
 ```
 
-Die Profil-CLIs sind derzeit auf lesende Befehle beschränkt (`describe`,
-`doctor`, `profiles list`, `status`). Sie lesen die Konfiguration als Daten und
-führen keine Projekt-Skripte aus. `--account ID --pod-id POD` prüft zusätzlich
+Neben `describe`, `doctor`, `profiles list` und `status` unterstützen die
+Profil-CLIs `start` und `stop`, bei passenden LLM-Profilen außerdem
+`repair-tunnel` und `switch-engine`. Prüfe mit `--dry-run` zuerst die lokale
+Konfiguration. Änderungen erfordern `--account` und `--confirm`. `--account ID --pod-id POD` prüft zusätzlich
 einen ausdrücklich gewählten Pod; der Containerstatus belegt noch nicht, dass
 ein Modell oder ComfyUI bereit ist. Die LLM-ID `@root` steht für die
 Konfiguration direkt im Projektverzeichnis.

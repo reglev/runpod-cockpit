@@ -1,62 +1,32 @@
-//! Run existing project workflows as local processes. Output is streamed to the
-//! UI; cloud resources are never deleted implicitly by this module.
+//! Stream safe progress from the shared native Rust controller.
 use super::Message;
-use iced::Task;
-use iced::futures::stream;
+use iced::{
+    Task,
+    futures::{StreamExt, stream},
+};
 use runpod_plugin_api::Kind;
+use runpod_workflows::{Failure as WorkflowFailure, Request};
 use std::{
-    io::{BufReader, Read},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-
-const CAPACITY_TERMS: &[&str] = &[
-    "pod-erstellung fehlgeschlagen",
-    "no instances",
-    "no longer any instances",
-    "not available",
-    "unavailable",
-    "insufficient",
-    "capacity",
-    "out of stock",
-    "no gpu",
-    "keine gpu",
-    "gpu nicht verfügbar",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Status,
     Start,
+    Switch,
     Repair,
     Stop,
     Tunnel,
 }
 
 impl Action {
-    fn script(self) -> &'static str {
-        match self {
-            Self::Status => unreachable!("native status is not a script"),
-            Self::Start | Self::Repair | Self::Tunnel => "up.sh",
-            Self::Stop => "down.sh",
-        }
-    }
-
-    fn args(self, profile: &str) -> Vec<String> {
-        let mut args = vec!["--conf".into(), profile.into()];
-        if self == Self::Tunnel {
-            args.push("--tunnel-only".into());
-        }
-        args
-    }
-
     pub fn retryable(self) -> bool {
         matches!(self, Self::Start | Self::Repair)
     }
@@ -80,17 +50,20 @@ impl Stage {
         let text = line.to_lowercase();
         if text.contains("fehler") || text.contains("error") || text.contains("failed") {
             *self = Self::Error;
-        } else if text.contains("keine aktive")
+        } else if text.contains("pod stopped")
+            || text.contains("keine aktive")
             || text.contains("nichts zu stoppen")
             || text.contains("gestoppt")
         {
             *self = Self::Stopped;
-        } else if text.contains("nicht erreichbar")
+        } else if text.contains("waiting for service")
+            || text.contains("nicht erreichbar")
             || text.contains("nicht bereit")
             || text.contains("(noch) nicht")
         {
             *self = Self::Starting;
-        } else if text.contains("erfolgreich")
+        } else if text.contains("service ready")
+            || text.contains("erfolgreich")
             || text.contains("erreichbar")
             || text.contains("einsatzbereit")
         {
@@ -136,36 +109,12 @@ pub fn percentage(line: &str) -> Option<u8> {
     (0.0..=100.0).contains(&value).then_some(value as u8)
 }
 
-fn stream_lines(input: impl std::io::Read, tx: std::sync::mpsc::Sender<String>) {
-    // Command-line downloaders often update one line using carriage returns.
-    let mut line = Vec::new();
-    for byte in BufReader::new(input).bytes().map_while(Result::ok) {
-        if matches!(byte, b'\r' | b'\n') {
-            if !line.is_empty()
-                && tx
-                    .send(String::from_utf8_lossy(&line).into_owned())
-                    .is_err()
-            {
-                return;
-            }
-            line.clear();
-        } else if line.len() < 8192 {
-            line.push(byte);
-        }
-    }
-    if !line.is_empty() {
-        let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
     Api(runpod_cockpit::runpod::Error),
     Timeout,
     Status,
-    MissingScript,
-    Launch,
-    Exit(i32),
+    Workflow(WorkflowFailure),
     Cancelled,
 }
 
@@ -216,170 +165,50 @@ impl Drop for Running {
 }
 
 pub fn launch(
-    token: Arc<()>,
-    root: PathBuf,
-    profile: String,
-    action: Action,
+    client: runpod_cockpit::runpod::Runpod,
+    request: Request,
+    run: &Running,
     retry: bool,
     delay: u64,
-    cancel: Arc<AtomicBool>,
 ) -> Task<Message> {
+    let token = run.token.clone();
+    let cancel = run.cancel.clone();
+    let retry = retry && run.action.retryable();
     let (tx, rx) = mpsc::unbounded_channel();
-    thread::spawn(move || {
-        run_worker(
-            tx,
-            Job {
-                root,
-                profile,
-                action,
-                retry,
-                delay,
-                cancel,
-                token,
-            },
-        );
-    });
-    Task::stream(stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|message| (message, rx))
-    }))
-}
-
-struct Job {
-    root: PathBuf,
-    profile: String,
-    action: Action,
-    retry: bool,
-    delay: u64,
-    cancel: Arc<AtomicBool>,
-    token: Arc<()>,
-}
-
-fn run_worker(tx: mpsc::UnboundedSender<Message>, job: Job) {
-    let Job {
-        root,
-        profile,
-        action,
-        retry,
-        delay,
-        cancel,
-        token,
-    } = job;
-    let mut attempt = 1u32;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(Message::Finished(token, Err(Failure::Cancelled)));
-            return;
-        }
-        let script = root.join(action.script());
-        if !script.is_file() {
-            let _ = tx.send(Message::Finished(
-                token.clone(),
-                Err(Failure::MissingScript),
-            ));
-            return;
-        }
-        if attempt > 1 {
-            let _ = tx.send(Message::RetryAttempt(token.clone(), attempt));
-        }
-        let mut command = Command::new("bash");
-        command
-            .arg(&script)
-            .args(action.args(&profile))
-            .current_dir(&root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(_) => {
-                let _ = tx.send(Message::Finished(token, Err(Failure::Launch)));
-                return;
-            }
-        };
-        let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let out_tx = line_tx.clone();
-        let err_tx = line_tx.clone();
-        let out_reader = thread::spawn(move || {
-            if let Some(stdout) = stdout {
-                stream_lines(stdout, out_tx);
-            }
-        });
-        let err_reader = thread::spawn(move || {
-            if let Some(stderr) = stderr {
-                stream_lines(stderr, err_tx);
-            }
-        });
-        drop(line_tx);
-
-        let mut capacity = false;
-        let exit = loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            match line_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => {
-                    let line = redact(&line);
-                    if CAPACITY_TERMS
-                        .iter()
-                        .any(|term| line.to_lowercase().contains(term))
-                    {
-                        capacity = true;
+    let worker = async move {
+        let mut attempt = 1;
+        let outcome = loop {
+            let result = runpod_workflows::run(&client, request.clone(), cancel.clone(), |line| {
+                let _ = tx.send(Message::Line(token.clone(), redact(line)));
+            })
+            .await;
+            match result {
+                Err(WorkflowFailure::Capacity) if retry && attempt < 100 => {
+                    let _ = tx.send(Message::RetryWait(token.clone(), attempt, delay));
+                    let deadline = Instant::now() + Duration::from_secs(delay);
+                    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
-                    let _ = tx.send(Message::Line(token.clone(), line));
+                    if cancel.load(Ordering::Relaxed) {
+                        break Err(Failure::Cancelled);
+                    }
+                    attempt += 1;
+                    let _ = tx.send(Message::RetryAttempt(token.clone(), attempt));
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    thread::sleep(Duration::from_millis(30));
-                }
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                break Some(status);
+                Err(WorkflowFailure::Cancelled) => break Err(Failure::Cancelled),
+                Err(WorkflowFailure::Api(e)) => break Err(Failure::Api(e)),
+                other => break other.map_err(Failure::Workflow),
             }
         };
-        let _ = out_reader.join();
-        let _ = err_reader.join();
-        while let Ok(line) = line_rx.try_recv() {
-            let line = redact(&line);
-            if CAPACITY_TERMS
-                .iter()
-                .any(|term| line.to_lowercase().contains(term))
-            {
-                capacity = true;
-            }
-            let _ = tx.send(Message::Line(token.clone(), line));
-        }
-        if exit.is_none() || cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(Message::Finished(token, Err(Failure::Cancelled)));
-            return;
-        }
-        let status = exit.expect("checked above");
-        if status.success() {
-            let _ = tx.send(Message::Finished(token, Ok(())));
-            return;
-        }
-        if action.retryable() && retry && capacity && attempt < 100 {
-            let _ = tx.send(Message::RetryWait(token.clone(), attempt, delay));
-            let deadline = Instant::now() + Duration::from_secs(delay);
-            while Instant::now() < deadline {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send(Message::Finished(token, Err(Failure::Cancelled)));
-                    return;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            attempt += 1;
-            continue;
-        }
-        let _ = tx.send(Message::Finished(
-            token,
-            Err(Failure::Exit(status.code().unwrap_or(1))),
-        ));
-        return;
-    }
+        let _ = tx.send(Message::Finished(token, outcome));
+    };
+    Task::stream(
+        stream::once(async move {
+            tokio::spawn(worker);
+            stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|m| (m, rx)) })
+        })
+        .flatten(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -551,10 +380,6 @@ pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<String, Renam
 mod tests {
     use super::*;
 
-    fn lines(items: &[&str]) -> Vec<String> {
-        items.iter().map(|line| (*line).to_owned()).collect()
-    }
-
     #[test]
     fn repair_choices_follow_root_causes() {
         let ready = ProfileStatus {
@@ -600,10 +425,9 @@ mod tests {
 
     #[test]
     fn progress_survives_carriage_returns_and_negative_readiness() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        stream_lines(&b"Pull 8%\rPull 25.4%\r\nPull 100%"[..], tx);
+        let rx = ["Pull 8%", "Pull 25.4%", "Pull 100%"];
         assert_eq!(
-            rx.iter().filter_map(|s| percentage(&s)).collect::<Vec<_>>(),
+            rx.into_iter().filter_map(percentage).collect::<Vec<_>>(),
             [8, 25, 100]
         );
         assert_eq!(percentage("101%"), None);
@@ -768,60 +592,5 @@ mod tests {
             std::fs::read_to_string(root.path().join(".active-conf")).unwrap(),
             "old"
         );
-    }
-
-    #[test]
-    fn runner_streams_action_output_and_redacts_secrets() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("up.sh"),
-            "#!/usr/bin/env bash\n\
-             printf 'args:%s\\n' \"$*\"\n\
-             printf 'Volume-Bereitschaft: BEREIT\\n'\n\
-             printf 'Token: hf_secret\\n'\n",
-        )
-        .unwrap();
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let token = Arc::new(());
-        let cancel = Arc::new(AtomicBool::new(false));
-        run_worker(
-            tx,
-            Job {
-                root: root.path().to_path_buf(),
-                profile: "prod".into(),
-                action: Action::Start,
-                retry: false,
-                delay: 0,
-                cancel,
-                token: token.clone(),
-            },
-        );
-
-        let mut output = Vec::new();
-        let mut finished = None;
-        while let Ok(message) = rx.try_recv() {
-            match message {
-                Message::Line(message_token, line) => {
-                    assert!(Arc::ptr_eq(&message_token, &token));
-                    output.push(line);
-                }
-                Message::Finished(message_token, outcome) => {
-                    assert!(Arc::ptr_eq(&message_token, &token));
-                    assert!(finished.is_none());
-                    finished = Some(outcome);
-                }
-                other => panic!("unexpected message: {other:?}"),
-            }
-        }
-        assert_eq!(
-            output,
-            lines(&[
-                "args:--conf prod",
-                "Volume-Bereitschaft: BEREIT",
-                "Token: [redacted]",
-            ])
-        );
-        assert_eq!(finished, Some(Ok(())));
     }
 }

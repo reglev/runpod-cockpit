@@ -187,6 +187,11 @@ impl App {
                     return Task::none();
                 };
                 if live.transfers.busy(&id)
+                    || pod.mounts.as_ref().is_some_and(|m| {
+                        m.network
+                            .iter()
+                            .any(|v| live.transfers.volume_busy(&v.volume_id))
+                    })
                     || !pod.permits(Action::Start)
                     || jobs.jobs.get(&id).is_some_and(Job::active)
                 {

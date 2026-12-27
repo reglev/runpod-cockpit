@@ -19,6 +19,27 @@ impl App {
                     return self.update(action);
                 }
             }
+            Msg::Live(crate::live::Event::Profiles(crate::live::profiles::Message::Execute(
+                token,
+                request,
+            ))) => {
+                use crate::live::profiles::{actions, msg};
+                let b = &self.live.profiles;
+                if let Some(session) = &self.accounts.session
+                    && let Some(run) = &b.running
+                    && std::sync::Arc::ptr_eq(&run.token, &token)
+                {
+                    return actions::launch(
+                        session.client.clone(),
+                        *request,
+                        run,
+                        b.retry,
+                        b.delay,
+                    )
+                    .map(msg);
+                }
+                return Task::none();
+            }
             Msg::Live(event) => return self.update_live(event),
             Msg::PodStart(message) => return self.update_start(message),
             Msg::Account(event) => {

@@ -95,6 +95,11 @@ impl App {
                             (!self.live.transfers.busy(id))
                                 .then(|| Msg::Live(Event::Open(Draft::Rename(id.clone()))))
                         ),
+                        btn(
+                            labels.migrate_pod,
+                            (!self.live.transfers.busy(id))
+                                .then(|| Msg::Live(Event::MigratePod(id.clone())))
+                        ),
                         btn("SSH", ssh.then(|| Msg::Live(Event::Shell(id.clone())))),
                         btn(
                             labels.copy_ssh,
@@ -356,7 +361,7 @@ impl App {
         Some(line.into())
     }
 
-    pub(super) fn live_volumes<'a>(&self, snapshot: &'a Snapshot) -> Ui<'a> {
+    pub(super) fn live_volumes<'a>(&'a self, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
         let mut list = column![row![
             gap(),
@@ -392,22 +397,31 @@ impl App {
                             Some(Msg::Live(Event::FindGpus(volume.location.clone())))
                         ),
                         btn(
+                            labels.migrate_volume,
+                            (!self.live.transfers.volume_busy(id))
+                                .then(|| Msg::Live(Event::MigrateVolume(id.clone())))
+                        ),
+                        btn(
                             labels.edit_volume,
-                            Some(Msg::Live(Event::Open(Draft::EditVolume(id.clone()))))
+                            (!self.live.transfers.volume_busy(id))
+                                .then(|| Msg::Live(Event::Open(Draft::EditVolume(id.clone()))))
                         ),
                         btn(
                             labels.delete,
-                            (!attached && snapshot.pods.is_ok())
-                                .then(|| Msg::Live(Event::Open(Draft::DeleteVolume(id.clone()))))
+                            (!attached
+                                && !self.live.transfers.volume_busy(id)
+                                && snapshot.pods.is_ok())
+                            .then(|| Msg::Live(Event::Open(Draft::DeleteVolume(id.clone()))))
                         )
                         .style(danger)
                     ]
                     .spacing(8)
                     .align_y(Center);
-                    list = list.push(panel(
-                        self.design.colors(),
-                        column![title, actions].spacing(8),
-                    ));
+                    let mut card = column![title, actions].spacing(8);
+                    if let Some(progress) = self.volume_transfer_progress(id) {
+                        card = card.push(progress);
+                    }
+                    list = list.push(panel(self.design.colors(), card));
                 }
             }
         }

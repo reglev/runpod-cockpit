@@ -2,6 +2,7 @@
 mod editor;
 mod gpu;
 mod images;
+mod migration;
 mod profiles;
 mod resources;
 use super::{
@@ -124,6 +125,26 @@ impl App {
                             ),
                         RED,
                     ),
+                    Notice::VolumeMigrated { source, target } => (
+                        labels
+                            .volume_migrated
+                            .replace("{source}", source)
+                            .replace("{target}", target),
+                        GREEN,
+                    ),
+                    Notice::VolumeMigrationCancelled { target } => (
+                        labels
+                            .volume_migration_cancelled
+                            .replace("{target}", target.as_deref().unwrap_or("—")),
+                        GOLD,
+                    ),
+                    Notice::VolumeMigrationFailed { reason, target } => (
+                        labels
+                            .volume_migration_failed
+                            .replace("{reason}", &self.volume_failure_text(*reason))
+                            .replace("{target}", target.as_deref().unwrap_or("—")),
+                        RED,
+                    ),
                 };
                 body = body.push(text(message).color(ink));
             }
@@ -134,6 +155,24 @@ impl App {
                 Tab::Gpus => self.gpu_finder(snapshot),
                 Tab::Profiles => self.live_profiles(),
             });
+            if let Some(dialog) = &self.live.transfers.pod_migration {
+                return stack![
+                    body.padding([14, 20]),
+                    opaque(center(self.pod_migration_view(dialog)).style(|_| {
+                        container::Style::default().background(iced::Color::BLACK.scale_alpha(0.75))
+                    }))
+                ]
+                .into();
+            }
+            if let Some(dialog) = &self.live.transfers.volume_migration {
+                return stack![
+                    body.padding([14, 20]),
+                    opaque(center(self.volume_migration_view(dialog)).style(|_| {
+                        container::Style::default().background(iced::Color::BLACK.scale_alpha(0.75))
+                    }))
+                ]
+                .into();
+            }
             if let Some(form) = &self.live.editor {
                 return stack![
                     body.padding([14, 20]),

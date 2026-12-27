@@ -85,3 +85,92 @@ fn render_readme() {
     );
     capture(&app, "gpus", 760.);
 }
+
+#[test]
+#[ignore = "regenerates documentation screenshots"]
+fn render_profiles_readme() {
+    use live::profiles::actions::{
+        Action, PodState, ProfileStatus, TotalState, TunnelState, VolumeState,
+    };
+    use runpod_plugin_api::{Catalog, Kind, Profile};
+
+    let mut app = verified_app();
+    app.change_language(Language::German);
+    app.design = Design::Aurora;
+    app.phase = 1.9;
+    let pods = serde_json::from_value(serde_json::json!([
+        {"id":"pod-studio-01","name":"llm-studio","status":"RUNNING","cost":0.0,"mounts":{"network":[{"volumeId":"vol-models-01","path":"/workspace"}]}},
+        {"id":"pod-coding-02","name":"llm-coding","status":"EXITED","cost":0.0,"mounts":{"network":[{"volumeId":"vol-coding-02","path":"/workspace"}]}}
+    ]))
+    .unwrap();
+    let volumes = serde_json::from_value(serde_json::json!([
+        {"id":"vol-models-01","name":"llm-models","size":120,"type":"STANDARD","dataCenter":"EU-CZ-1"},
+        {"id":"vol-coding-02","name":"coding-models","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"}
+    ]))
+    .unwrap();
+    send(
+        &mut app,
+        [
+            Msg::Account(Event::Temporary),
+            Msg::Account(Event::Loaded(Arc::new(Snapshot {
+                pods: Ok(pods),
+                volumes: Ok(volumes),
+                balance: Ok(42.75),
+            }))),
+            Msg::Live(live::Event::Tab(live::Tab::Profiles)),
+        ],
+    );
+    app.accounts.session.as_mut().unwrap().account.name = "Beispielstudio".into();
+    let browser = &mut app.live.profiles;
+    browser.kind = Kind::Llm;
+    browser.auto = true;
+    let group = browser.current_mut();
+    group.selection.root = "/synthetic/projects/llm-studio".into();
+    group.selection.id = Some("studio".into());
+    group.loading = None;
+    group.failed = false;
+    group.data = Some(Arc::new(Catalog {
+        protocol: 1,
+        plugin: Kind::Llm.id().into(),
+        active: Some("studio".into()),
+        profiles: vec![
+            Profile {
+                id: "studio".into(),
+                engine: "vLLM".into(),
+                pod_name: Some("llm-studio".into()),
+                volume_name: Some("llm-models".into()),
+                gpu: Some("RTX 4090 24 GB".into()),
+                location: Some("EU-CZ-1".into()),
+            },
+            Profile {
+                id: "coding".into(),
+                engine: "llm".into(),
+                pod_name: Some("llm-coding".into()),
+                volume_name: Some("coding-models".into()),
+                gpu: Some("RTX 3090 24 GB".into()),
+                location: Some("EU-RO-1".into()),
+            },
+            Profile {
+                id: "notizen".into(),
+                engine: "llm".into(),
+                pod_name: Some("llm-notizen".into()),
+                volume_name: Some("notizen-models".into()),
+                gpu: None,
+                location: None,
+            },
+        ],
+    }));
+    browser.status = Some(ProfileStatus {
+        volume: VolumeState::Ready,
+        pod: PodState::Ready,
+        tunnel: TunnelState::Ready,
+        total: TotalState::Ready,
+    });
+    browser.log_action = Some(Action::Status);
+    browser.log_profile = Some("studio".into());
+    browser.log_status = Some((
+        std::time::Duration::from_millis(536),
+        Ok(browser.status.unwrap()),
+    ));
+    capture(&app, "profiles", 760.);
+}
