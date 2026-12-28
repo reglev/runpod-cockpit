@@ -3394,7 +3394,7 @@ dependencies = [
 [[package]]
 name = "runpod-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=9c46191e79cd782e5dd17f0380ce3f547d483fd4#9c46191e79cd782e5dd17f0380ce3f547d483fd4"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=cd37bf324ee1ca8794d3b3f7428ba66eca89bc27#cd37bf324ee1ca8794d3b3f7428ba66eca89bc27"
 dependencies = [
  "chrono",
  "dirs",
@@ -3414,7 +3414,7 @@ dependencies = [
 [[package]]
 name = "runpod-plugin-api"
 version = "0.1.0"
-source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=9c46191e79cd782e5dd17f0380ce3f547d483fd4#9c46191e79cd782e5dd17f0380ce3f547d483fd4"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=cd37bf324ee1ca8794d3b3f7428ba66eca89bc27#cd37bf324ee1ca8794d3b3f7428ba66eca89bc27"
 dependencies = [
  "serde",
 ]
@@ -3422,7 +3422,7 @@ dependencies = [
 [[package]]
 name = "runpod-workflows"
 version = "0.1.0"
-source = "git+ssh://git@github.com/reglev/runpod-rs.git?rev=9c46191e79cd782e5dd17f0380ce3f547d483fd4#9c46191e79cd782e5dd17f0380ce3f547d483fd4"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=cd37bf324ee1ca8794d3b3f7428ba66eca89bc27#cd37bf324ee1ca8794d3b3f7428ba66eca89bc27"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -1,25 +1,26 @@
-# Änderungen
+# Changelog
 
-Die Versionen folgen [Semantic Versioning](https://semver.org/lang/de/). Die frühere Python-Version ist als [`python-final`](https://github.com/reglev/runpod-cockpit/tree/python-final) archiviert.
+Versions follow [Semantic Versioning](https://semver.org/). The earlier Python version is archived as [`python-final`](https://github.com/reglev/runpod-cockpit/tree/python-final).
 
-## Noch nicht veröffentlicht
+## Unreleased
 
-- Lokale Profilpakete über `runpod-plugin.toml` hinzufügen, Arbeitsbereich wählen und die Zuordnung pro Konto speichern.
-- Native Start-, Reparatur- und Stoppabläufe für LLM und ComfyUI mit System-OpenSSH. Der konfigurierte Kostenschutz verwendet Runpods `stopAt` statt eines lokalen Timers.
-- Laufende Profile markieren und direkt aus dem Statusbanner öffnen. Der Tunnel wird zwischen den vollständigen Statusprüfungen überwacht.
-- Kompatible LLM-Engines nach Bestätigung auf demselben Pod wechseln. Pod-Entfernung nur nach Eingabe des angezeigten Namens.
-- Migration direkt am Pod mit verfügbaren Zielangeboten oder separat am Network Volume mit Standortwahl und S3-Kopie. Die Quelle bleibt erhalten.
+- Add local profile packages via `runpod-plugin.toml`, choose a workspace and store the assignment per account.
+- Native start, repair and stop workflows for LLM and ComfyUI with the system OpenSSH. The configured cost guard uses Runpod's `stopAt` instead of a local timer.
+- Mark running profiles and open them directly from the status banner. The tunnel is monitored between full status checks.
+- Switch compatible LLM engines on the same pod after confirmation. Pod removal only after typing the displayed name.
+- Migration directly on the pod with available target offers or separately on the network volume with location choice and S3 copy. The source is kept.
+- The profile CLIs `runpod-llm` and `runpod-comfyui` are replaced by the single `rp` binary from `runpod-rs`; the plugin packages live in `reglev/runpod-plugins`. Documentation is English only.
 
 ## [0.1.0] – 2026-12-27
 
-Erste versionierte Rust-Ausgabe von Runpod Cockpit.
+First versioned Rust release of Runpod Cockpit.
 
-- Native Desktop-Oberfläche mit drei Designs und deutscher, englischer und spanischer Bedienung.
-- Offline-Demo per `--demo`, Versionsanzeige im Fenster und per `--version`.
-- Kontoverwaltung mit optionalem Systemschlüsselbund und schreibgeschützter Übernahme der `runpodctl`-Konfiguration.
-- GPU-Suche, Vorlagen, Pod- und Network-Volume-Verwaltung über die Runpod-API.
-- Containerstart mit Layer-Fortschritt, CUDA-Diagnose, SSH und HTTPS-Zugriff.
-- Manuelle GPU-Auswahl und optionale Migration bei fehlender Kapazität. Lokale Disk-Kopie ist experimentell.
-- Schreibgeschützte Anzeige lokaler LLM- und ComfyUI-Profile.
+- Native desktop interface with three themes and English, German and Spanish UI.
+- Offline demo via `--demo`, version display in the window and via `--version`.
+- Account management with optional system keychain and read-only use of the `runpodctl` configuration.
+- GPU search, templates, pod and network volume management via the Runpod API.
+- Container start with layer progress, CUDA diagnostics, SSH and HTTPS access.
+- Manual GPU selection and optional migration on missing capacity. Local disk copy is experimental.
+- Read-only display of local LLM and ComfyUI profiles.
 
 [0.1.0]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.1.0

@@ -1,204 +1,194 @@
 # Runpod Cockpit
 
-**GPU finden. Kosten im Blick behalten. Pods und Profile nativ verwalten.**
+**Find a GPU. Keep an eye on costs. Manage pods and profiles natively.**
 
-Runpod Cockpit ist eine native Desktop-App für Linux, macOS und Windows. Sie
-bringt GPU-Verfügbarkeit, Stundenpreise, Pod- und Volume-Verwaltung,
-Containerdiagnose und lokale LLM-/ComfyUI-Profile in ein Fenster. Die
-Live-Verwaltung nutzt die Runpod-API v2 direkt; für den normalen Betrieb sind
-weder Python noch `runpodctl` nötig.
+Runpod Cockpit is a native desktop app for Linux, macOS and Windows. It brings
+GPU availability, hourly prices, pod and volume management, container
+diagnostics and local LLM/ComfyUI profiles into one window. Live management
+uses the Runpod API v2 directly; normal operation needs neither Python nor
+`runpodctl`. The user interface is available in **English, German and
+Spanish**.
 
 [**Download**](https://github.com/reglev/runpod-cockpit/releases/latest) ·
-[Schnellstart](#schnellstart) ·
-[English](docs/QUICKSTART.md#english) ·
-[Español](docs/QUICKSTART.md#español) ·
-[Handbuch](docs/HANDBUCH.md) · [Änderungen](CHANGELOG.md) ·
+[Quick start](#quick-start) ·
+[Handbook](docs/HANDBOOK.md) · [Changelog](CHANGELOG.md) ·
 [Roadmap](ROADMAP.md)
 
-![Übersicht mit Guthaben, stündlichen Compute-Kosten, drei Pods und ihren Network Volumes](docs/images/overview.png)
+![Overview with balance, hourly compute costs, three pods and their network volumes](docs/images/overview.png)
 
-*Die Screenshots zeigen die echte Oberfläche mit Beispieldaten. Preise und
-Verfügbarkeiten sind keine Live-Angebote.*
+*The screenshots show the real interface with sample data. Prices and
+availability are not live offers.*
 
-## Schnellstart
+## Quick start
 
-**Welche Version?** Der veröffentlichte Download eignet sich zum Ausprobieren.
-Für Profilpakete, native Profilaktionen und die direkte Regionswahl verwende
-den Quellcode dieses Branches. Diese Funktionen sind in `v0.1.0` noch nicht enthalten.
+**Which version?** The published download is fine for trying things out. For
+profile packages, native profile actions and direct region selection, use the
+source code of this branch. These features are not yet part of `v0.1.0`.
 
 ### Linux · x86-64
 
-Lade `runpod-cockpit-linux-x86_64.tar.gz` aus dem [neuesten
-Release](https://github.com/reglev/runpod-cockpit/releases/latest) herunter.
-Öffne im Download-Ordner ein Terminal:
+Download `runpod-cockpit-linux-x86_64.tar.gz` from the
+[latest release](https://github.com/reglev/runpod-cockpit/releases/latest).
+Open a terminal in the download folder:
 
 ```bash
 tar -xzf runpod-cockpit-linux-x86_64.tar.gz
 ./runpod-cockpit --demo
 ```
 
-**Die Demo braucht keinen API-Key und verursacht keine Runpod-Kosten.** Wähle
-das Profil `mistral`, starte den simulierten Pod und beobachte die
-Statusanzeige. Für den normalen Start genügt `./runpod-cockpit`;
-`./runpod-cockpit --version` zeigt die installierte Version.
+**The demo needs no API key and causes no Runpod costs.** Choose the profile
+`mistral`, start the simulated pod and watch the status display. For a normal
+start, `./runpod-cockpit` is enough; `./runpod-cockpit --version` shows the
+installed version. Choose the UI language (English, German or Spanish) in the
+top right; the choice is kept across restarts.
 
-### Aus dem Quellcode · Linux, macOS und Windows
+### From source · Linux, macOS and Windows
 
-Du brauchst [Rust](https://rustup.rs/) (Stable, mindestens 1.88) und Git mit
-SSH-Zugriff auf das **private** Repository
-[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs). Cargo lädt die
-festgelegte SDK-Version beim Build; die fertige App braucht weder Python noch
+You need [Rust](https://rustup.rs/) (stable, 1.88 or newer) and Git with
+HTTPS access (for example via `gh auth login`) to the **private** repository
+[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs). Cargo fetches the
+pinned SDK revision during the build; the finished app needs neither Python nor
 `runpodctl`.
 
 ```bash
-git clone git@github.com:reglev/runpod-cockpit.git
+git clone https://github.com/reglev/runpod-cockpit.git
 cd runpod-cockpit
 cargo run --locked -- --demo
 ```
 
-Für den normalen Start `cargo run --locked`, für eine optimierte Version
-`cargo build --release --locked`. Die Datei liegt in `target/release/`, unter
-Windows mit `.exe`.
+Use `cargo run --locked` for a normal start and `cargo build --release --locked`
+for an optimized build. The binary is in `target/release/`, with `.exe` on
+Windows.
 
-## Vom Login zum Pod
+## From login to pod
 
-1. **Konto verbinden.** Öffne aus der Demo die Kontenauswahl oder starte ohne
-   `--demo`. Füge einen [Runpod-API-Key](https://console.runpod.io/user/credentials)
-   ein und wähle **Verbindung prüfen**. Zum Ansehen genügen Leserechte; eine
-   vorhandene `runpodctl`-Konfiguration wird optional schreibgeschützt für die
-   Sitzung übernommen. Schlüssel lassen sich nur für die Sitzung oder im
-   Schlüsselbund des Betriebssystems speichern. **Trennen** wechselt das Konto,
-   stoppt aber keine Pods.
-2. **GPU finden.** Öffne die GPU-Suche mit **Strg+G** (macOS: **Cmd+G**), wähle
-   Secure oder Community, filtere nach VRAM und vergleiche Stundenpreise. Ein
-   Klick auf ein Angebot öffnet Image- und Vorlagenauswahl.
-3. **Start verfolgen.** Prüfe die Zusammenfassung vor der kostenpflichtigen
-   Erstellung. Unter **Pods** siehst du Image-Layer, Containerlaufzeit,
-   Hostfehler und bei CUDA-Konflikten benötigte und verfügbare Version. SSH und
-   HTTPS werden erst bei positiver Containerlaufzeit angeboten.
+1. **Connect an account.** Open the account selection from the demo or start
+   without `--demo`. Paste a [Runpod API key](https://console.runpod.io/user/credentials)
+   and choose **Check connection**. Read permissions are enough for viewing; an
+   existing `runpodctl` configuration can optionally be used read-only for the
+   session. Keys can be kept for the session only or saved in the operating
+   system keychain. **Disconnect** switches the account but stops no pods.
+2. **Find a GPU.** Open the GPU search with **Ctrl+G** (macOS: **Cmd+G**),
+   choose Secure or Community, filter by VRAM and compare hourly prices. A
+   click on an offer opens the image and template selection.
+3. **Follow the start.** Review the summary before the paid creation. Under
+   **Pods** you see image layers, container uptime, host errors and, for CUDA
+   conflicts, the required and available version. SSH and HTTPS are offered
+   only once the container is actually running.
 
-![GPU-Suche mit Filtern für Cloud, Anzahl und VRAM sowie einer nach Verfügbarkeit sortierten Preisliste](docs/images/gpus.png)
+![GPU search with filters for cloud, count and VRAM and a price list sorted by availability](docs/images/gpus.png)
 
-## Profile nativ steuern
+## Managing profiles natively
 
-### Ein Profilpaket hinzufügen
+### Adding a profile package
 
-1. Lade [LLM](https://github.com/reglev/runpod-llm) oder
-   [ComfyUI](https://github.com/reglev/runpod-comfyui) herunter und entpacke
-   das Projekt, z. B. unter `plugins/` neben der Cockpit-Anwendung.
-2. Öffne **Profile → Plugin hinzufügen**. Wähle den vorgeschlagenen Eintrag
-   oder über **Durchsuchen…** den Ordner mit `runpod-plugin.toml`.
-3. Wähle einen **Arbeitsbereich** für deine persönlichen Profile, etwa
-   `Dokumente/Runpod/LLM`. Klicke **Arbeitsbereich einrichten**.
-4. Wähle ein Profil und klicke auf **Status prüfen**. Ein **●** markiert
-   laufende Profile. Der Profilname im Banner wechselt zum aktiven Pod.
+1. Clone or download [`reglev/runpod-plugins`](https://github.com/reglev/runpod-plugins);
+   its folders `llm/` and `comfyui/` are the plugin packages. Put them for
+   example under `plugins/` next to the Cockpit application.
+2. Open **Profiles → Add plugin**. Choose the suggested entry or, via
+   **Browse…**, the folder containing `runpod-plugin.toml`.
+3. Choose a **workspace** for your personal profiles, for example
+   `Documents/Runpod/LLM`. Click **Set up workspace**.
+4. Choose a profile and click **Check status**. A **●** marks running
+   profiles. The profile name in the banner switches to the active pod.
 
-Du hast schon einen Projektordner? Öffne ihn über **Profile neu laden**.
-[Eigene Profilpakete erstellen](docs/PLUGINS.md) ·
-[Status und Reparatur](docs/HANDBUCH.md#live-verwaltung)
+Already have a project folder? Open it via **Reload profiles**.
+[Creating your own profile packages](docs/PLUGINS.md) ·
+[Status and repair](docs/HANDBOOK.md#live-management)
 
-![Profile mit aktivem Pod, Tunnelstatus und Prüfzeit](docs/images/profiles.png)
+![Profiles with an active pod, tunnel status and check time](docs/images/profiles.png)
 
-### Start, Stopp und Kosten
+### Start, stop and costs
 
-- **Gemeinsame native Abläufe:** Cockpit und die Profil-CLIs `runpod-llm` und
-  `runpod-comfyui` nutzen denselben Rust-Controller `runpod-workflows` aus
-  [`runpod-rs`](https://github.com/reglev/runpod-rs). Lokal werden nur
-  **OpenSSH (`ssh`) im PATH** und ein passender SSH-Schlüssel benötigt – keine
-  lokalen Bash-Skripte, `jq`, `curl` oder `runpodctl`. Das Einrichtungs- und
-  Modelldownload-Skript läuft ausschließlich per Bash im entfernten
-  Linux-Container. **Starten** kann kostenpflichtige Pods und Volumes anlegen;
-  **Problem beheben** startet Einrichtung und Dienst neu, wobei Kosten
-  weiterlaufen können. **Tunnel reparieren** verbindet nur den lokalen
-  SSH-Tunnel neu. Ein In-place-Engine-Wechsel ist nur bei ausdrücklich dafür
-  konfigurierten, kompatiblen LLM-Profilen möglich.
-- **Pod entfernen:** **Stoppen (Pod entfernen)** verlangt die Eingabe des
-  angezeigten Pod-Namens und prüft ID, Name und Volume erneut. Danach wird der
-  Pod entfernt; das Network Volume und seine Daten bleiben erhalten.
-- **Kostenschutz:** Ist in `config.env` `COST_GUARD_HOURS` gesetzt (ganze Zahl
-  von 1 bis 8760), sendet Cockpit beim Neuerstellen oder erneuten Starten eines
-  gestoppten Pods ein serverseitiges `stopAt`. Ein bereits laufender Pod behält
-  seine bisherige Frist. Das ist ein **Stopp, keine Löschung**: Volume-Speicher
-  und andere Kosten können weiterlaufen. Ohne `COST_GUARD_HOURS` gibt es keinen
-  automatischen Stopp; Timer alter Shell-Skripte bleiben unabhängig davon aktiv.
-- **Abbrechen:** **Abbrechen** beendet den lokalen Ablauf. Bereits erstellte
-  Cloud-Ressourcen und auf dem Pod gestartete Prozesse können weiterlaufen und
-  Kosten verursachen.
+- **Shared native workflows:** Cockpit and the profile CLI `rp` use the same
+  Rust controller `runpod-workflows` from
+  [`runpod-rs`](https://github.com/reglev/runpod-rs). Locally only
+  **OpenSSH (`ssh`) in `PATH`** and a matching SSH key are needed – no local
+  Bash scripts, `jq`, `curl` or `runpodctl`. The setup and model download
+  script runs exclusively with Bash in the remote Linux container. **Start**
+  can create paid pods and volumes; **Repair** restarts setup and service,
+  while costs may keep running. **Repair tunnel** only reconnects the local
+  SSH tunnel. An in-place engine switch is possible only for compatible LLM
+  profiles explicitly configured for it.
+- **Removing a pod:** **Stop (remove pod)** asks you to type the displayed
+  pod name and re-checks ID, name and volume. The pod is then removed; the
+  network volume and its data are kept.
+- **Cost guard:** If `COST_GUARD_HOURS` is set in `config.env` (integer from
+  1 to 8760), Cockpit sends a server-side `stopAt` when it creates a pod or
+  resumes a stopped one. An already running pod keeps its existing deadline.
+  This is a **stop, not a deletion**: volume storage and other costs may keep
+  running. Without `COST_GUARD_HOURS` there is no automatic stop; timers of
+  old shell scripts stay active independently of it.
+- **Cancel:** **Cancel** ends the local workflow. Cloud resources already
+  created and processes started on the pod may keep running and causing
+  costs.
 
-## Migration und Datenübernahme
+## Migration and data transfer
 
-- **Direkte Migration mit gewähltem Rechenzentrum:** Unter **Pods** oder direkt
-  an einem Network Volume lässt sich ein Ziel unabhängig von einem
-  Startfehler wählen. Bei laufenden Pods zuerst Schreibzugriffe stoppen und den
-  Pod stoppen, nicht entfernen. Der Quell-Pod und seine Volumes bleiben immer
-  erhalten; es wird nichts automatisch gelöscht. Nach Fehlern oder Abbruch
-  können neu angelegte Volumes und der Quell-Pod weiter Kosten verursachen.
-- **Network Volume:** Am selben Standort wird das vorhandene Volume ohne
-  Datenkopie wiederverwendet. Für ein anderes Rechenzentrum wird ein neues
-  Volume angelegt und über die Runpod S3-API kopiert; beide Standorte müssen
-  S3 unterstützen und ein separater S3-Schlüssel muss im Vault hinterlegt sein.
-  Dateien werden einzeln mit Größen-/ETag- bzw. SHA-256-Prüfung übertragen,
-  vorhandene abweichende Ziele führen zum Abbruch. S3 überträgt keine
-  Linux-Dateirechte, Eigentümer oder Symlinks und ist kein eingefrorener
-  Snapshot.
-- **Global Volume:** Ein exklusives Global Volume wird direkt wiederverwendet
-  und nicht kopiert. Mehrere Global Volumes oder eine Kombination mit lokaler
-  Volume-Disk werden nicht unterstützt.
-- **Lokale Volume-Disk:** Standardmäßig wird nur die Konfiguration übernommen;
-  der neue Pod erhält eine leere Disk. Optional gibt es die **experimentelle
-  Kopie per CPU-only + rsync** mit Root-/Terminal-Berechtigung, `rsync`, SSH-
-  Werkzeugen, `/usr/bin/rrsync` im Ziel-Image, Bash und GNU-Werkzeugen,
-  direktem IPv4-SSH-Endpunkt und leerem Mount-Pfad. Die Quellanwendung läuft
-  dabei auf CPU, **beide Pods können Kosten verursachen**, und der Quell-Pod
-  bleibt gestoppt erhalten. Schreibzugriffe vorher stoppen und nach Fehlern
-  beide Pods prüfen.
-- **Ohne persistenten Speicher oder mit unbekanntem Speicherprofil:** Es wird
-  nur die Konfiguration übernommen; es werden keine Dateien kopiert.
-- **Automatische Migration:** Optional bei ausdrücklicher GPU-
-  Kapazitätsablehnung für gestoppte, entsperrte Pods mit bekanntem GPU-Modell,
-  Cloud und Standort. Sie wechselt weder GPU-Typ noch Rechenzentrum und bricht
-  ab, wenn der Listenpreis über dem bisherigen Compute-Preis liegt. Das ist
-  keine verbindliche Preisgarantie.
+- **Direct migration with a chosen data center:** Under **Pods** or directly
+  on a network volume, a target can be chosen independently of a start
+  failure. For running pods, stop writes first and stop the pod, do not remove
+  it. The source pod and its volumes are always kept; nothing is deleted
+  automatically. After errors or cancellation, newly created volumes and the
+  source pod may keep causing costs.
+- **Network volume:** At the same location, the existing volume is reused
+  without copying data. For another data center, a new volume is created and
+  copied through the Runpod S3 API; both locations must support S3 and a
+  separate S3 key must be stored in the vault. Files are transferred one by
+  one with size/ETag or SHA-256 checks; existing differing targets abort the
+  transfer. S3 transfers no Linux file permissions, owners or symlinks and is
+  not a frozen snapshot.
+- **Global volume:** An exclusive global volume is reused directly and not
+  copied. Several global volumes or a combination with a local volume disk
+  are not supported.
+- **Local volume disk:** By default only the configuration is carried over;
+  the new pod gets an empty disk. Optionally there is the **experimental copy
+  via CPU-only + rsync**, which needs root/terminal permission, `rsync`, SSH
+  tools, `/usr/bin/rrsync` in the target image, Bash and GNU tools, a direct
+  IPv4 SSH endpoint and an empty mount path. The source application runs on
+  CPU meanwhile, **both pods may cause costs**, and the source pod stays
+  stopped but kept. Stop writes beforehand and check both pods after errors.
+- **Without persistent storage or with an unknown storage profile:** Only the
+  configuration is carried over; no files are copied.
+- **Automatic migration:** Optional on an explicit GPU capacity rejection for
+  stopped, unlocked pods with a known GPU model, cloud and location. It changes
+  neither GPU type nor data center and aborts if the list price is above the
+  previous compute price. This is not a binding price guarantee.
 
-## Kosten und Alltag
+## Costs and everyday use
 
-- **Guthaben und Stundenrate:** Die Übersicht zeigt Guthaben und die Summe der
-  Compute-Preise laufender Pods pro Stunde. **Speicher und andere Dienste sind
-  nicht enthalten** und können auch bei gestoppten Pods weiter berechnet
-  werden.
-- **Konten und Schlüsselbund:** Gespeicherte Schlüssel liegen im
-  Betriebssystem-Schlüsselbund (Linux mit entsperrtem Secret Service, macOS
-  Keychain, Windows Credential Manager). Ohne Schlüsselbund funktioniert der
-  Sitzungsmodus.
-- **Volumes:** Network Volumes lassen sich anlegen, umbenennen, vergrößern und
-  löschen. Vor dem Löschen prüft das Cockpit, ob Pods sie verwenden.
-- **Sprache und Design:** Die Oberfläche spricht **Deutsch, Englisch und
-  Spanisch**; beide Einstellungen bleiben nach dem Neustart erhalten.
+- **Balance and hourly rate:** The overview shows the balance and the sum of
+  the compute prices of running pods per hour. **Storage and other services
+  are not included** and may keep being billed even for stopped pods.
+- **Accounts and keychain:** Saved keys live in the operating system keychain
+  (Linux with an unlocked Secret Service, macOS Keychain, Windows Credential
+  Manager). Without a keychain, session mode works.
+- **Volumes:** Network volumes can be created, renamed, grown and deleted.
+  Before deleting, Cockpit checks whether pods use them.
+- **Language and theme:** The interface speaks **English, German and
+  Spanish** and offers three themes; both settings are kept after a restart.
 
-![Offline-Demo mit Profilauswahl, Status und Ereignisprotokoll](docs/images/demo.png)
+![Offline demo with profile selection, status and event log](docs/images/demo.png)
 
-## Profil-CLIs und ergänzende Tools
+## Profile CLI and companion tools
 
-Die eigenständigen Binaries liegen in
-[`runpod-llm`](https://github.com/reglev/runpod-llm) und
-[`runpod-comfyui`](https://github.com/reglev/runpod-comfyui). Sie lesen Profile
-explizit über `--root`, bieten `describe`, `doctor`, `profiles list`, `status`,
-`start`, `stop` und für LLM auch `repair-tunnel` und `switch-engine`, validieren mit
-`--dry-run` ohne Cloud-Zugriff und verlangen für Änderungen `--account` und
-`--confirm`; `stop` und `switch-engine` benötigen zusätzlich `--pod-id` und
-`--pod-name`. Die ergänzende CLI `rp` im Repository
-[`runpod-rs`](https://github.com/reglev/runpod-rs) speichert Konten lokal und
-fragt Pods und Volumes lesend ab. Befehle und Beispiele stehen in der
-[runpod-rs-README](https://github.com/reglev/runpod-rs).
+The CLI `rp` from the repository
+[`runpod-rs`](https://github.com/reglev/runpod-rs) serves both plugin
+families: it reads profiles from `--root` (default: the current directory),
+detects whether the workspace is an LLM or ComfyUI project, offers `describe`,
+`doctor`, `profiles list`, `status`, `start`, `stop` and, for LLM,
+`repair-tunnel` and `switch-engine`, validates with `--dry-run` without cloud
+access and requires `--account` and `--confirm` for changes; `stop` and
+`switch-engine` additionally need `--pod-id` and `--pod-name`. `rp` also
+stores accounts locally and queries pods and volumes read-only. Commands and
+examples are in the [runpod-rs README](https://github.com/reglev/runpod-rs).
 
-## Mehr erfahren
+## Learn more
 
-[Handbuch und Tastenkürzel](docs/HANDBUCH.md) ·
-[Englischer Schnellstart](docs/QUICKSTART.md#english) ·
-[Inicio rápido en español](docs/QUICKSTART.md#español) ·
-[Versionsregeln](docs/RELEASES.md) ·
-[Python-Archiv](https://github.com/reglev/runpod-cockpit/tree/archive/python-final)
+[Handbook and keyboard shortcuts](docs/HANDBOOK.md) ·
+[Versioning rules](docs/RELEASES.md) ·
+[Python archive](https://github.com/reglev/runpod-cockpit/tree/archive/python-final)
 
-Runpod Cockpit ist ein unabhängiges Projekt. Für allgemeine Aufgaben im
-Terminal gibt es die offizielle
-[Runpod-CLI `runpodctl`](https://github.com/runpod/runpodctl).
+Runpod Cockpit is an independent project. For general tasks in the terminal
+there is the official
+[Runpod CLI `runpodctl`](https://github.com/runpod/runpodctl).
