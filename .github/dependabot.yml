@@ -5,8 +5,6 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+# No cargo ecosystem here: the private git dependency reglev/runpod-rs is
+# not readable by Dependabot. Crate updates come via runpod-rs and manual
+# `cargo update`; advisories are covered by the cargo audit CI job.

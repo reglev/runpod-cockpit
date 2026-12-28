@@ -1,0 +1,11 @@
+# cargo audit: vulnerabilities fail the CI; unmaintained crates only warn.
+[advisories]
+ignore = [
+  # zbus 4 via keyring 3 -> secret-service 4 (Linux Secret Service only).
+  # Only patched in zbus 5.19.1/6.9; needs the keyring 4 migration.
+  # Impact: a malformed D-Bus header could cut the process off from D-Bus.
+  "RUSTSEC-2026-0724",
+  # lru 0.16 via the GUI renderer stack; patched only in 0.18.2+, which the
+  # upstream GUI crates have not adopted yet. Unsound API, no known exploit.
+  "RUSTSEC-2026-0253",
+]
