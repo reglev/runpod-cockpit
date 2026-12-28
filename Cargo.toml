@@ -1,13 +1,14 @@
 [package]
 name = "runpod-cockpit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+license = "MIT"
 rust-version = "1.95"
 
 [dependencies]
-runpod-core = { git = "https://github.com/reglev/runpod-rs.git", rev = "aea8603fb8ff99bf989eda7a44530155bd02bc27" }
-runpod-plugin-api = { git = "https://github.com/reglev/runpod-rs.git", rev = "aea8603fb8ff99bf989eda7a44530155bd02bc27" }
-runpod-workflows = { git = "https://github.com/reglev/runpod-rs.git", rev = "aea8603fb8ff99bf989eda7a44530155bd02bc27" }
+runpod-core = { git = "https://github.com/reglev/runpod-rs.git", rev = "2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a" }
+runpod-plugin-api = { git = "https://github.com/reglev/runpod-rs.git", rev = "2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a" }
+runpod-workflows = { git = "https://github.com/reglev/runpod-rs.git", rev = "2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "x11", "wayland", "canvas", "image-without-codecs", "tokio", "fira-sans"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "7"

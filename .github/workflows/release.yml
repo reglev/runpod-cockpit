@@ -1,0 +1,98 @@
+name: Release
+
+# Builds the Cockpit for every supported platform and attaches the archives to
+# the GitHub release of the pushed tag vX.Y.Z. A manual run (workflow_dispatch)
+# builds the same archives and keeps them as workflow artifacts only, so a
+# build can be tried before a tag exists.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev
+      - name: Check that the tag matches Cargo.toml
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          [ "${GITHUB_REF_NAME}" = "v${version}" ] || {
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}."
+            exit 1
+          }
+        shell: bash
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        run: tools/package.sh ${{ matrix.target }}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runpod-cockpit-${{ matrix.target }}
+          path: |
+            target/dist/*/runpod-cockpit-*
+            target/dist/*/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect archives and merge checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find artifacts -type f -name 'runpod-cockpit-*' -exec cp {} release/ \;
+          find artifacts -type f -name SHA256SUMS -exec cat {} + | sort -k2 > release/SHA256SUMS
+          ls -l release
+      - name: Release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Runpod Cockpit ${GITHUB_REF_NAME}" > notes.md
+          {
+            echo
+            echo "Unsigned binaries: on macOS start the app once via right-click > Open (or run \`xattr -d com.apple.quarantine\`), on Windows confirm the SmartScreen dialog. See the README for details."
+          } >> notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          files: release/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

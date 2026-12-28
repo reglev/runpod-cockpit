@@ -21,33 +21,51 @@ availability are not live offers.*
 
 ## Quick start
 
-**Which version?** The published download is fine for trying things out. For
-profile packages, native profile actions and direct region selection, use the
-source code of this branch. These features are not yet part of `v0.1.0`.
+Prebuilt binaries for Linux, macOS and Windows are attached to every
+[GitHub release](https://github.com/reglev/runpod-cockpit/releases/latest),
+together with `SHA256SUMS`. No Rust, Python or `runpodctl` is needed to run
+them. **The demo needs no API key and causes no Runpod costs.**
 
 ### Linux · x86-64
 
-Download `runpod-cockpit-linux-x86_64.tar.gz` from the
-[latest release](https://github.com/reglev/runpod-cockpit/releases/latest).
-Open a terminal in the download folder:
-
 ```bash
-tar -xzf runpod-cockpit-linux-x86_64.tar.gz
+tar -xzf runpod-cockpit-v*-x86_64-unknown-linux-gnu.tar.gz
+cd runpod-cockpit-v*-x86_64-unknown-linux-gnu
 ./runpod-cockpit --demo
 ```
 
-**The demo needs no API key and causes no Runpod costs.** Choose the profile
-`mistral`, start the simulated pod and watch the status display. For a normal
-start, `./runpod-cockpit` is enough; `./runpod-cockpit --version` shows the
-installed version. Choose the UI language (English, German or Spanish) in the
-top right; the choice is kept across restarts.
+Saved accounts need an unlocked Secret Service (GNOME Keyring or KWallet);
+without one the Cockpit runs, but cannot store API keys.
+
+### macOS · Apple Silicon and Intel
+
+Download `runpod-cockpit-v*-aarch64-apple-darwin.app.zip` (Apple Silicon) or
+`…-x86_64-apple-darwin.app.zip` (Intel), unzip it and move `Runpod Cockpit.app`
+to `Applications`. The releases are not code-signed, so the first start needs
+right-click > Open (or `xattr -d com.apple.quarantine "/Applications/Runpod
+Cockpit.app"`). The `.tar.gz` of the same name contains the bare binary for
+the terminal: `./runpod-cockpit --demo`.
+
+### Windows · x86-64
+
+Download `runpod-cockpit-v*-x86_64-pc-windows-msvc.zip`, unpack it and start
+`runpod-cockpit.exe`. SmartScreen shows "Windows protected your PC" for the
+unsigned binary: choose "More info" > "Run anyway". For the demo, create a
+shortcut with the argument `--demo` or run it from a terminal.
+
+Choose the profile `mistral` in the demo, start the simulated pod and watch the
+status display. For a normal start, `runpod-cockpit` without arguments is
+enough; `runpod-cockpit --version` shows the installed version (on Windows
+only in the window, the GUI build prints nothing to a console). Choose the UI
+language (English, German or Spanish) in the top right; the choice is kept
+across restarts.
 
 ### From source · Linux, macOS and Windows
 
 You need [Rust](https://rustup.rs/) (stable, 1.95 or newer) and Git. Cargo
 fetches the pinned SDK revision of
-[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs) during the build; the finished app needs neither Python nor
-`runpodctl`.
+[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs) during the build.
+On Linux the build additionally needs `libxkbcommon-dev` and `libwayland-dev`.
 
 ```bash
 git clone https://github.com/reglev/runpod-cockpit.git
@@ -208,3 +226,7 @@ checks. Both can be bypassed deliberately with `--no-verify`.
 Runpod Cockpit is an independent project. For general tasks in the terminal
 there is the official
 [Runpod CLI `runpodctl`](https://github.com/runpod/runpodctl).
+
+## License
+
+[MIT](LICENSE).

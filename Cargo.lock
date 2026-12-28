@@ -42,7 +42,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -597,6 +596,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -802,7 +807,7 @@ dependencies = [
  "num",
  "once_cell",
  "openssl",
- "sha2",
+ "sha2 0.10.9",
  "zeroize",
 ]
 
@@ -824,16 +829,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.3",
+ "const-oid",
  "crypto-common 0.2.2",
-]
-
-[[package]]
-name = "dirs"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
-dependencies = [
- "dirs-sys",
 ]
 
 [[package]]
@@ -974,7 +971,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1720,7 +1717,7 @@ dependencies = [
  "iced_selector",
  "nom",
  "png",
- "sha2",
+ "sha2 0.10.9",
  "thiserror 2.0.24",
 ]
 
@@ -3209,7 +3206,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3524,9 +3521,9 @@ dependencies = [
 
 [[package]]
 name = "runpod-cockpit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "dirs 7.0.0",
+ "dirs",
  "iced",
  "iced_test",
  "image",
@@ -3547,17 +3544,17 @@ dependencies = [
 [[package]]
 name = "runpod-core"
 version = "0.1.0"
-source = "git+https://github.com/reglev/runpod-rs.git?rev=aea8603fb8ff99bf989eda7a44530155bd02bc27#aea8603fb8ff99bf989eda7a44530155bd02bc27"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a#2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a"
 dependencies = [
  "chrono",
- "dirs 6.0.0",
+ "dirs",
  "futures-util",
  "keyring",
  "object_store",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "toml",
@@ -3567,7 +3564,7 @@ dependencies = [
 [[package]]
 name = "runpod-plugin-api"
 version = "0.1.0"
-source = "git+https://github.com/reglev/runpod-rs.git?rev=aea8603fb8ff99bf989eda7a44530155bd02bc27#aea8603fb8ff99bf989eda7a44530155bd02bc27"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a#2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a"
 dependencies = [
  "serde",
 ]
@@ -3575,11 +3572,11 @@ dependencies = [
 [[package]]
 name = "runpod-workflows"
 version = "0.1.0"
-source = "git+https://github.com/reglev/runpod-rs.git?rev=aea8603fb8ff99bf989eda7a44530155bd02bc27#aea8603fb8ff99bf989eda7a44530155bd02bc27"
+source = "git+https://github.com/reglev/runpod-rs.git?rev=2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a#2d2aa45dd72fd605aa6c910d6ce3b0154ed9b82a"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
- "dirs 6.0.0",
+ "dirs",
  "fs2",
  "reqwest 0.12.28",
  "runpod-core",
@@ -3691,7 +3688,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3770,7 +3767,7 @@ dependencies = [
  "once_cell",
  "rand 0.8.8",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "zbus 4.4.0",
 ]
 
@@ -3917,6 +3914,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -4079,7 +4087,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4218,10 +4226,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4524,7 +4532,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
