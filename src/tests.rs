@@ -29,22 +29,34 @@ fn verified_app() -> App {
 }
 
 #[test]
-fn demo_bypasses_automatic_connection_and_shows_the_version() {
+fn demo_bypasses_automatic_connection_and_renders_the_live_dashboard() {
     let mut app = App::demo();
-    assert_eq!(app.accounts.screen, Screen::Demo);
+    app.change_language(Language::English);
+    assert_eq!(app.accounts.screen, Screen::Dashboard);
+    assert!(app.is_demo());
     assert!(!app.boot_pending);
-    assert!(app.accounts.session.is_none());
+    assert!(app.accounts.session.as_ref().is_some_and(|s| s.is_demo()));
     let boot = app.update(Msg::Boot);
     assert_eq!(boot.units(), 0);
-    assert_eq!(app.accounts.screen, Screen::Demo);
-    assert!(app.accounts.session.is_none());
+    assert_eq!(app.accounts.screen, Screen::Dashboard);
+    assert!(app.is_demo());
+    let labels = app.language.labels();
+    let mut ui = iced_test::simulator(app.view());
     let version = format!("v{}", crate::VERSION);
     assert!(
-        iced_test::simulator(app.view())
-            .find(version.as_str())
-            .is_ok(),
-        "version should be rendered in the demo"
+        ui.find(version.as_str()).is_ok(),
+        "version should be rendered"
     );
+    for title in [
+        labels.overview,
+        "Pods",
+        labels.volumes,
+        labels.gpu_finder,
+        labels.profiles_tab,
+    ] {
+        assert!(ui.find(title).is_ok(), "missing dashboard tab {title:?}");
+    }
+    assert!(ui.find("Demo Studio").is_ok());
 }
 
 #[test]
@@ -61,7 +73,8 @@ fn changing_the_key_invalidates_the_previous_connection_check() {
     assert!(app.accounts.verified_account().is_none());
     assert!(!app.accounts.busy);
     send(&mut app, [Msg::Account(Event::Demo)]);
-    assert_eq!(app.accounts.screen, Screen::Demo);
+    assert_eq!(app.accounts.screen, Screen::Dashboard);
+    assert!(app.is_demo());
     assert!(app.accounts.form.key.expose().is_empty());
 }
 
@@ -125,6 +138,379 @@ fn click_offline(app: &mut App, label: &'static str) {
         let task = app.update(message);
         assert_eq!(task.units(), 0, "Unexpected background action for {label}");
     }
+}
+
+fn send_offline(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
+    for message in messages {
+        let task = app.update(message.clone());
+        assert_eq!(
+            task.units(),
+            0,
+            "Unexpected background action for {message:?}"
+        );
+    }
+}
+
+#[test]
+fn demo_dashboard_tabs_and_synthetic_actions_stay_offline() {
+    use live::{Draft, Event as Live, Tab};
+    let mut app = App::demo();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    assert_eq!(app.live.tab, Tab::Overview);
+    assert_eq!(app.live.finder.offers.len(), 6);
+
+    for (title, tab) in [
+        ("Pods", Tab::Pods),
+        (labels.volumes, Tab::Volumes),
+        (labels.gpu_finder, Tab::Gpus),
+        (labels.profiles_tab, Tab::Profiles),
+        (labels.overview, Tab::Overview),
+    ] {
+        click_offline(&mut app, title);
+        assert_eq!(app.live.tab, tab, "{title} did not switch tab");
+    }
+
+    // GPU finder refresh reloads the synthetic catalog without a request.
+    send_offline(&mut app, [Msg::Live(Live::Tab(Tab::Gpus))]);
+    click_offline(&mut app, labels.refresh);
+    assert_eq!(app.live.tab, Tab::Gpus);
+    assert_eq!(app.live.finder.offers.len(), 6);
+
+    // Deploying a pod mutates only the in-memory snapshot.
+    let before = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .pods
+        .as_ref()
+        .unwrap()
+        .len();
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Open(Draft::Deploy(0))),
+            Msg::Live(Live::Edit(live::Edit::Name("demo-new".into()))),
+            Msg::Live(Live::Edit(live::Edit::Image(
+                "runpod/comfyui:latest".into(),
+            ))),
+            Msg::Live(Live::Review),
+            Msg::Live(Live::Confirm),
+        ],
+    );
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .unwrap();
+    let pods = snapshot.pods.as_ref().unwrap();
+    assert_eq!(pods.len(), before + 1);
+    assert_eq!(pods[0].name, "demo-new");
+    assert_eq!(app.live.tab, Tab::Pods);
+    assert!(app.live.editor.is_none());
+    assert!(matches!(
+        app.live.notice,
+        Some(live::Notice::Success(Some(_)))
+    ));
+
+    // Stopping and restarting the running synthetic pod stays synchronous.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Tab(Tab::Pods)),
+            Msg::Live(Live::Open(Draft::Pod(
+                "studio01".into(),
+                runpod_cockpit::runpod::operations::Action::Stop,
+            ))),
+            Msg::Live(Live::Confirm),
+        ],
+    );
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    let studio = snapshot
+        .pods
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|pod| pod.id == "studio01")
+        .unwrap();
+    assert_eq!(studio.status, "EXITED");
+}
+
+#[test]
+fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
+    use live::profiles::{Message as Profile, actions::Confirm};
+    use live::{Event as Live, Notice, Tab};
+    let mut app = App::demo();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+    send_offline(&mut app, [Msg::Live(Live::Tab(Tab::Profiles))]);
+    assert_eq!(
+        app.live
+            .profiles
+            .current()
+            .selected()
+            .map(|profile| profile.id.as_str()),
+        Some("inference")
+    );
+    click_offline(&mut app, labels.profile_check);
+    assert!(app.live.profiles.status.is_some());
+
+    send_offline(
+        &mut app,
+        [Msg::Live(Live::Profiles(Profile::Select(
+            "training".into(),
+        )))],
+    );
+    click_offline(&mut app, labels.profile_check);
+    assert_eq!(
+        app.live.profiles.status.unwrap().pod,
+        live::profiles::actions::PodState::Stopped
+    );
+    click_offline(&mut app, labels.start);
+    assert_eq!(app.live.profiles.pending, Some(Confirm::Start));
+    click_offline(&mut app, labels.confirm);
+    assert!(app.live.profiles.pending.is_none());
+    assert!(app.live.profiles.running.is_none());
+    assert!(matches!(
+        app.live.profiles.outcome,
+        Some((live::profiles::actions::Action::Start, Ok(())))
+    ));
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    let training = snapshot
+        .pods
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|pod| pod.id == "training03")
+        .unwrap();
+    assert_eq!(training.status, "RUNNING");
+
+    // Rename only changes the in-memory catalog of the demo browser.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Profiles(Profile::RenameStart)),
+            Msg::Live(Live::Profiles(Profile::RenameInput("training2".into()))),
+            Msg::Live(Live::Profiles(Profile::RenameConfirm)),
+        ],
+    );
+    assert_eq!(app.live.profiles.renamed.as_deref(), Some("training2"));
+    assert!(
+        app.live
+            .profiles
+            .current()
+            .data
+            .as_ref()
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|profile| profile.id == "training2")
+    );
+
+    // Demo stop and start actions finish synchronously inside the snapshot.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Tab(Tab::Pods)),
+            Msg::Live(Live::Open(live::Draft::Pod(
+                "training03".into(),
+                runpod_cockpit::runpod::operations::Action::Stop,
+            ))),
+            Msg::Live(Live::Review),
+            Msg::Live(Live::Confirm),
+        ],
+    );
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    let training = snapshot
+        .pods
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|pod| pod.id == "training03")
+        .unwrap();
+    assert_eq!(training.status, "EXITED");
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Open(live::Draft::Pod(
+                "training03".into(),
+                runpod_cockpit::runpod::operations::Action::Start,
+            ))),
+            Msg::Live(Live::Confirm),
+        ],
+    );
+    assert!(matches!(app.live.notice, Some(Notice::Success(Some(id))) if id == "training03"));
+}
+
+#[test]
+fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
+    use live::profiles::{Message as Profile, plugins::Event as Plugin};
+    use live::{Event as Live, Notice, Tab};
+    let mut app = App::demo();
+    app.change_language(Language::English);
+    let labels = app.language.labels();
+
+    // Opening the plugin dialog uses synthetic entries only.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Tab(Tab::Profiles)),
+            Msg::Live(Live::Profiles(Profile::Plugin(Plugin::Open))),
+        ],
+    );
+    assert_eq!(
+        app.live
+            .profiles
+            .plugins
+            .dialog
+            .as_ref()
+            .unwrap()
+            .found
+            .len(),
+        2
+    );
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Profiles(Profile::Plugin(Plugin::Source(
+                "/demo/new".into(),
+            )))),
+            Msg::Live(Live::Profiles(Profile::Plugin(Plugin::Destination(
+                "/demo/new-workspace".into(),
+            )))),
+            Msg::Live(Live::Profiles(Profile::Plugin(Plugin::Install))),
+        ],
+    );
+    assert!(app.live.profiles.plugins.dialog.is_none());
+    assert!(
+        app.live
+            .profiles
+            .plugins
+            .saved
+            .iter()
+            .any(|plugin| plugin.name == "Local demo plugin")
+    );
+
+    // Volume creation, resizing and deletion update the synthetic snapshot.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Open(live::Draft::NewVolume)),
+            Msg::Live(Live::Edit(live::Edit::Name("demo-volume".into()))),
+            Msg::Live(Live::Edit(live::Edit::Size("64".into()))),
+            Msg::Live(Live::Review),
+            Msg::Live(Live::Confirm),
+        ],
+    );
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    let created = snapshot
+        .volumes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|volume| volume.name == "demo-volume")
+        .unwrap()
+        .clone();
+
+    // Volume migration changes its site in memory and needs no vault/network.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Tab(Tab::Volumes)),
+            Msg::Live(Live::MigrateVolume(created.id.clone())),
+        ],
+    );
+    assert_eq!(
+        app.live.transfers.volume_migration.as_ref().unwrap().stage,
+        live::relocate::VolumeDialogStage::Ready
+    );
+    let target = "EU-CZ-1";
+    if created.location == target {
+        send_offline(
+            &mut app,
+            [Msg::Live(Live::PickVolumeTarget("EU-RO-1".into()))],
+        );
+    } else {
+        send_offline(&mut app, [Msg::Live(Live::PickVolumeTarget(target.into()))]);
+    }
+    send_offline(&mut app, [Msg::Live(Live::ConfirmVolumeMigration)]);
+    assert!(matches!(
+        app.live.notice,
+        Some(Notice::VolumeMigrated { .. })
+    ));
+
+    // Direct pod migration is also resolved against the sample snapshot.
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::Tab(Tab::Pods)),
+            Msg::Live(Live::MigratePod("training03".into())),
+        ],
+    );
+    assert_eq!(
+        app.live.transfers.pod_migration.as_ref().unwrap().stage,
+        live::relocate::PodStage::Choose
+    );
+    send_offline(
+        &mut app,
+        [
+            Msg::Live(Live::PickMigrationOffer(0)),
+            Msg::Live(Live::ConfirmPodMigration),
+        ],
+    );
+    assert!(matches!(app.live.notice, Some(Notice::Relocated { .. })));
+
+    // Disconnect returns to setup; Open demo recreates a fresh dashboard.
+    send_offline(&mut app, [Msg::Account(Event::Disconnect)]);
+    assert_eq!(app.accounts.screen, Screen::Setup);
+    assert!(app.accounts.session.is_none());
+    click_offline(&mut app, labels.demo);
+    assert_eq!(app.accounts.screen, Screen::Dashboard);
+    assert!(app.is_demo());
+    let snapshot = app
+        .accounts
+        .session
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .unwrap();
+    assert_eq!(snapshot.pods.as_ref().unwrap().len(), 3);
 }
 
 #[test]
@@ -589,25 +975,6 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
 }
 
 #[test]
-fn language_changes_preserve_navigation_and_translate_existing_events() {
-    let mut app = App::new();
-    send(&mut app, [Msg::Group(GROUPS[1]), Msg::Refresh]);
-    let count = app.entries.len();
-    for language in Language::ALL {
-        app.change_language(language);
-        let labels = language.labels();
-        assert_eq!(app.data.profile().name, "flux-studio");
-        assert_eq!(app.entries.len(), count);
-        assert!(app.status.text().contains(labels.stopped));
-        assert!(app.log.text().contains(labels.loaded));
-        assert!(app.log.text().contains(labels.refreshed));
-    }
-    send(&mut app, [Msg::Clear]);
-    app.change_language(Language::German);
-    assert!(app.log.text().is_empty());
-}
-
-#[test]
 fn translations_preserve_dynamic_fields() {
     for language in Language::ALL {
         let labels = language.labels();
@@ -624,135 +991,6 @@ fn translations_preserve_dynamic_fields() {
             );
         }
     }
-}
-
-#[test]
-fn volume_deletion_rechecks_the_whole_selection_at_final_confirmation() {
-    let mut app = App::new();
-    send(
-        &mut app,
-        [
-            Msg::Open(Dialog::List(List::Volumes)),
-            Msg::Toggle(1, true),
-            Msg::Toggle(2, true),
-            Msg::Open(Dialog::Confirm(Op::DeleteVolumes)),
-            Msg::Confirm,
-        ],
-    );
-    assert_eq!(app.dialog, Some(Dialog::FinalVolumeDeletion));
-    // Another pod starts using the second volume during confirmation.
-    app.data.profiles[3].pod = Pod::Running;
-    send(&mut app, [Msg::Confirm]);
-    assert_eq!(app.data.volumes[1].gb, Some(80));
-    assert_eq!(app.data.volumes[2].gb, Some(150));
-}
-
-#[test]
-fn start_requires_an_available_volume_even_for_direct_messages() {
-    let mut app = App::new();
-    app.data.volumes[2].gb = None;
-    send(&mut app, [Msg::Group(GROUPS[1]), Msg::Start]);
-    assert!(app.starting.is_none());
-    assert_eq!(app.data.profile().pod, Pod::Stopped);
-}
-
-#[test]
-fn banner_can_navigate_across_groups_without_reusing_an_unrelated_pod() {
-    let mut app = App::new();
-    send(&mut app, [Msg::Group(GROUPS[1])]);
-    let target = app.data.active_navigation_target().unwrap();
-    assert_eq!(target, 0);
-    assert_eq!(app.data.active_on_volume(), None);
-    send(&mut app, [Msg::ShowProfile(target)]);
-    assert_eq!(app.data.profile().name, "qwen-32b");
-    assert_eq!(app.data.active_navigation_target(), None);
-    assert_eq!(app.data.profiles[3].pod, Pod::Stopped);
-}
-
-#[test]
-fn opening_a_pod_changes_group_without_starting_it() {
-    let mut app = App::new();
-    send(
-        &mut app,
-        [
-            Msg::Open(Dialog::List(List::Pods)),
-            Msg::All(true),
-            Msg::ShowProfile(3),
-        ],
-    );
-    assert!(app.dialog.is_none());
-    assert!(app.selected.is_empty());
-    assert_eq!(app.data.profile().group, GROUPS[1]);
-    assert_eq!(app.data.profile().name, "flux-studio");
-    assert_eq!(app.data.profile().pod, Pod::Stopped);
-    assert_eq!(app.data.profiles[0].pod, Pod::Running);
-}
-
-#[test]
-fn switch_requires_confirmation_and_remembers_group_selection() {
-    let mut app = App::new();
-    send(
-        &mut app,
-        [
-            Msg::Profile("llama-local".into()),
-            Msg::Group(GROUPS[1]),
-            Msg::Group(GROUPS[0]),
-            Msg::Start,
-        ],
-    );
-    assert_eq!(app.data.profile().name, "llama-local");
-    assert_eq!(app.dialog, Some(Dialog::Confirm(Op::Switch)));
-    assert_eq!(app.data.profiles[0].pod, Pod::Running);
-    send(&mut app, [Msg::Confirm]);
-    assert_eq!(app.data.profiles[0].pod, Pod::Missing);
-    assert_eq!(app.data.profile().pod, Pod::Running);
-}
-
-#[test]
-fn cancelled_start_cannot_complete_on_later_tick() {
-    let mut app = App::new();
-    send(&mut app, [Msg::Account(accounts::Event::Demo)]);
-    send(
-        &mut app,
-        [Msg::Group(GROUPS[1]), Msg::Start, Msg::Group(GROUPS[0])],
-    );
-    let later = app.starting.unwrap() + Duration::from_secs(4);
-    send(&mut app, [Msg::Cancel, Msg::Tick(later)]);
-    assert_eq!(app.data.profile().pod, Pod::Stopped);
-    send(
-        &mut app,
-        [Msg::Start, Msg::Tick(later + Duration::from_secs(4))],
-    );
-    assert_eq!(app.data.profile().pod, Pod::Running);
-}
-
-#[test]
-fn volumes_only_grow_and_delete_after_second_confirmation() {
-    let mut app = App::new();
-    send(
-        &mut app,
-        [
-            Msg::Open(Dialog::Resize(1)),
-            Msg::Input("79".into()),
-            Msg::Apply,
-        ],
-    );
-    assert_eq!(app.data.volumes[1].gb, Some(80));
-    send(
-        &mut app,
-        [
-            Msg::Input("100".into()),
-            Msg::Apply,
-            Msg::Open(Dialog::List(List::Volumes)),
-            Msg::Toggle(1, true),
-            Msg::Open(Dialog::Confirm(Op::DeleteVolumes)),
-            Msg::Confirm,
-        ],
-    );
-    assert_eq!(app.data.volumes[1].gb, Some(100));
-    send(&mut app, [Msg::Confirm]);
-    assert_eq!(app.data.volumes[1].gb, None);
-    assert!(app.data.volumes[0].gb.is_some());
 }
 
 #[test]

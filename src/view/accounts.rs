@@ -6,51 +6,28 @@ use super::{
 use crate::{
     App, Msg,
     accounts::{Error, Event},
-    design::{Activity, Art, GOLD, GREEN, MUTED, RED},
+    design::{GOLD, GREEN, MUTED, RED},
 };
 use iced::{
     Alignment::Center,
     Fill,
-    widget::{canvas, column, container, image, row, scrollable, text, text_input},
+    widget::{column, container, row, scrollable, text, text_input},
 };
 use runpod_cockpit::vault::{self, Secret};
 
 impl App {
-    pub(super) fn account_header(&self, live: bool) -> Ui<'_> {
-        let labels = self.language.labels();
-        let activity = if self.accounts.busy || self.live.busy {
-            Activity::Starting
+    pub(super) fn account_activity(&self, live: bool) -> crate::design::Activity {
+        if self.accounts.busy || self.live.busy {
+            crate::design::Activity::Starting
         } else if self.accounts.screen == crate::accounts::Screen::Dashboard
             && self.live.tab == crate::live::Tab::Profiles
         {
             self.live.profiles.activity()
         } else if live || self.accounts.form.verified.is_some() {
-            Activity::Ready
+            crate::design::Activity::Ready
         } else {
-            Activity::Idle
-        };
-        row![
-            image(self.icon.clone()).width(44).height(44),
-            column![
-                text("Runpod Cockpit").size(26),
-                text(format!("v{}", crate::VERSION)).size(13).color(MUTED)
-            ],
-            canvas(Art::Banner(self.design, self.phase, activity))
-                .width(Fill)
-                .height(58),
-            btn(
-                if live { labels.disconnect } else { labels.demo },
-                (!self.accounts.busy && !self.live.busy).then_some(Msg::Account(if live {
-                    Event::Disconnect
-                } else {
-                    Event::Demo
-                }))
-            ),
-            self.preferences()
-        ]
-        .spacing(12)
-        .align_y(Center)
-        .into()
+            crate::design::Activity::Idle
+        }
     }
 
     pub(super) fn account_connecting(&self) -> Ui<'_> {

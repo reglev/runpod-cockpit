@@ -91,6 +91,10 @@ impl Dashboard {
             }
         }
         picker.error = None;
+        if session.is_demo() {
+            *picker.cache() = Some(crate::demo::templates(picker.community));
+            return Task::none();
+        }
         if picker.cache().is_some() {
             return Task::none();
         }

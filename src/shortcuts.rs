@@ -1,6 +1,6 @@
 //! Navigation only: shortcuts never submit forms or change cloud resources.
 use crate::{
-    App, Dialog, Language, List, Msg,
+    App, Language, Msg,
     accounts::Screen,
     live::{Event, Tab},
 };
@@ -67,19 +67,14 @@ impl Shortcut {
         if app.accounts.busy
             || app.live.busy
             || app.live.editor.is_some()
-            || app.dialog.is_some()
-            || app.starting.is_some()
+            || app.live.transfers.pod_migration.is_some()
+            || app.live.transfers.volume_migration.is_some()
         {
             return None;
         }
         match (app.accounts.screen, self) {
             (Screen::Dashboard, Self::Navigate(tab)) => Some(Msg::Live(Event::Tab(tab))),
             (Screen::Dashboard, Self::Refresh) => Some(Msg::Live(Event::Refresh)),
-            (Screen::Demo, Self::Navigate(Tab::Pods)) => Some(Msg::Open(Dialog::List(List::Pods))),
-            (Screen::Demo, Self::Navigate(Tab::Volumes)) => {
-                Some(Msg::Open(Dialog::List(List::Volumes)))
-            }
-            (Screen::Demo, Self::Refresh) => Some(Msg::Refresh),
             _ => None,
         }
     }

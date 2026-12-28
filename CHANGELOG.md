@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 
 ## Unreleased
 
+- `--demo` and **Open demo** now use the regular dashboard with synthetic pods, volumes, GPU offers, profiles and plugins. Demo actions update only in-memory state and never touch projects, the filesystem, the vault or Runpod services.
+
 ## [0.2.1] – 2026-12-28
 
 First published release of the 0.2 line. The tag v0.2.0 exists, but its release was never published because GitHub could not assign macOS arm64 runners; 0.2.1 contains everything listed under 0.2.0 below.

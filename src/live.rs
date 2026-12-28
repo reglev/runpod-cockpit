@@ -155,6 +155,26 @@ pub struct Dashboard {
     pub editor: Option<Form>,
 }
 
+impl Dashboard {
+    /// Construct a dashboard without inspecting the local SSH directory.
+    pub(crate) fn blank() -> Self {
+        Self {
+            profiles: Default::default(),
+            monitors: Default::default(),
+            starts: Default::default(),
+            transfers: Default::default(),
+            identities: ssh::Identities::demo(),
+            images: Default::default(),
+            tab: Tab::default(),
+            busy: false,
+            notice: None,
+            finder: Default::default(),
+            centers: Default::default(),
+            editor: None,
+        }
+    }
+}
+
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
         if let Event::ProfileSnapshot(token, base, fresh, result) = event {
@@ -217,6 +237,17 @@ impl App {
                         Err(profiles::actions::Failure::Status),
                     )));
                 };
+                if session.is_demo() {
+                    let status = crate::demo::profile_status(&profile, kind, &base);
+                    let task = self
+                        .live
+                        .profiles
+                        .update(profiles::Message::Checked(token, Ok(status)), Some(&base))
+                        .map(profiles::msg);
+                    self.live.profiles.log_status =
+                        Some((crate::demo::status_duration(), Ok(status)));
+                    return task;
+                }
                 let client = session.client.clone();
                 return Task::perform(
                     async move {
@@ -254,6 +285,9 @@ impl App {
                 .profiles
                 .update(message, snapshot.as_deref())
                 .map(profiles::msg);
+            if let Some((token, request)) = self.live.profiles.demo_request.take() {
+                return self.demo_profile_execute(token, *request);
+            }
             if refresh {
                 return Task::batch([
                     task,
@@ -262,6 +296,9 @@ impl App {
                         .map(Msg::Account),
                 ]);
             }
+            return task;
+        }
+        if let Some(task) = self.demo_live_event(&event) {
             return task;
         }
         match event {
@@ -1177,6 +1214,16 @@ impl App {
 
 impl Dashboard {
     fn load_catalog(&mut self, session: &accounts::Session) -> Task<Msg> {
+        if session.is_demo() {
+            if self.tab == Tab::Gpus {
+                self.finder.offers = crate::demo::offers(self.finder.cloud, self.finder.count);
+                self.finder.updated = Some(Instant::now());
+            } else {
+                self.centers = crate::demo::centers();
+            }
+            self.busy = false;
+            return Task::none();
+        }
         let client = session.client.clone();
         self.busy = true;
         if self.tab == Tab::Gpus {

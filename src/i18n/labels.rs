@@ -1,4 +1,5 @@
 //! All locales must supply the same fields at compile time.
+#[allow(dead_code)] // Keep the complete translation table for live and future UI copy.
 pub struct Labels {
     pub config_unreadable: &'static str,
     pub config_invalid: &'static str,

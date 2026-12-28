@@ -43,8 +43,10 @@ jobs:
             os: ubuntu-24.04
           - name: Windows
             os: windows-latest
+          # Use the Intel runner like the release build: the arm64 macOS
+          # runners are regularly unavailable and cancel queued jobs.
           - name: macOS
-            os: macos-latest
+            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

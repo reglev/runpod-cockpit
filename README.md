@@ -53,11 +53,12 @@ Download `runpod-cockpit-v*-x86_64-pc-windows-msvc.zip`, unpack it and start
 unsigned binary: choose "More info" > "Run anyway". For the demo, create a
 shortcut with the argument `--demo` or run it from a terminal.
 
-Choose the profile `mistral` in the demo, start the simulated pod and watch the
-status display. For a normal start, `runpod-cockpit` without arguments is
-enough; `runpod-cockpit --version` shows the installed version (on Windows
-only in the window, the GUI build prints nothing to a console). Choose the UI
-language (English, German or Spanish) in the top right; the choice is kept
+The demo opens the regular dashboard with sample pods, volumes, GPU offers,
+profiles and plugins; actions change only the in-memory sample state. For a
+normal start, `runpod-cockpit` without arguments is enough;
+`runpod-cockpit --version` shows the installed version (on Windows only in the
+window, the GUI build prints nothing to a console). Choose the UI language
+(English, German or Spanish) in the top right; in live mode the choice is kept
 across restarts.
 
 ### From source · Linux, macOS and Windows
@@ -79,8 +80,8 @@ Windows.
 
 ## From login to pod
 
-1. **Connect an account.** Open the account selection from the demo or start
-   without `--demo`. Paste a [Runpod API key](https://console.runpod.io/user/credentials)
+1. **Connect an account.** Click **Disconnect** in the demo or start without
+   `--demo` to open the account selection. Paste a [Runpod API key](https://console.runpod.io/user/credentials)
    and choose **Check connection**. Read permissions are enough for viewing; an
    existing `runpodctl` configuration can optionally be used read-only for the
    session. Keys can be kept for the session only or saved in the operating
@@ -185,7 +186,7 @@ Already have a project folder? Open it via **Reload profiles**.
 - **Language and theme:** The interface speaks **English, German and
   Spanish** and offers three themes; both settings are kept after a restart.
 
-![Offline demo with profile selection, status and event log](docs/images/demo.png)
+![Offline demo showing the regular dashboard with sample pods, volumes and balance](docs/images/demo.png)
 
 ## Profile CLI and companion tools
 

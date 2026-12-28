@@ -30,6 +30,20 @@ impl Plugin {
             Kind::Llm
         }
     }
+
+    pub(crate) fn demo(id: &str, name: &str, source: &str, workspace: &str, kind: Kind) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            source: source.into(),
+            workspace: workspace.into(),
+            family: match kind {
+                Kind::Llm => "llm",
+                Kind::Comfyui => "comfyui",
+            }
+            .into(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -228,6 +242,9 @@ impl Browser {
     }
 
     pub(super) fn plugin_event(&mut self, event: Event, account: &str) -> Task<Message> {
+        if self.demo {
+            return self.plugin_demo(event, account);
+        }
         if let Event::Use(index) = event
             && self.plugins.dialog.is_none()
             && let Some(plugin) = self.plugins.saved.get(index).cloned()
@@ -347,6 +364,107 @@ impl Browser {
                 }
             }
             _ => {}
+        }
+        Task::none()
+    }
+
+    fn plugin_demo(&mut self, event: Event, _account: &str) -> Task<Message> {
+        match event {
+            Event::Open if self.plugins.dialog.is_none() => {
+                self.cancel_status_check();
+                let dialog = Dialog {
+                    found: Arc::new(crate::demo::plugins()),
+                    ..Dialog::default()
+                };
+                self.plugins.dialog = Some(dialog);
+            }
+            Event::Use(index) if self.plugins.dialog.is_none() => {
+                if let Some(plugin) = self.plugins.saved.get(index).cloned() {
+                    return self.use_plugin(plugin);
+                }
+            }
+            Event::Remove(index) if index < self.plugins.saved.len() => {
+                let removed = self.plugins.saved.remove(index);
+                if Path::new(&self.group(removed.kind()).selection.root) == removed.workspace {
+                    *self.group(removed.kind()) = Group::default();
+                    if self.kind == removed.kind() {
+                        self.invalidate_status();
+                    }
+                }
+                return Task::none();
+            }
+            event => {
+                let Some(d) = &mut self.plugins.dialog else {
+                    return Task::none();
+                };
+                if d.busy {
+                    return Task::none();
+                }
+                match event {
+                    Event::Close => self.plugins.dialog = None,
+                    Event::Found(t, found) if Arc::ptr_eq(&t, &d.token) => {
+                        d.found = found;
+                    }
+                    Event::Source(path) => {
+                        d.error = None;
+                        d.source = path;
+                    }
+                    Event::Destination(path) => {
+                        d.error = None;
+                        d.destination = path;
+                    }
+                    Event::Browse(_) => {}
+                    Event::Picked(t, destination, path) if Arc::ptr_eq(&t, &d.token) => {
+                        d.busy = false;
+                        if let Some(path) = path {
+                            d.error = None;
+                            let value = path.to_string_lossy().into_owned();
+                            if destination {
+                                d.destination = value;
+                            } else {
+                                d.source = value;
+                            }
+                        }
+                    }
+                    Event::Install => {
+                        let source = d.source.trim();
+                        let destination = d.destination.trim();
+                        if source.is_empty() || destination.is_empty() {
+                            d.error = Some(Error::Invalid);
+                            return Task::none();
+                        }
+                        let plugin = Plugin::demo(
+                            "demo.local",
+                            "Local demo plugin",
+                            source,
+                            destination,
+                            self.kind,
+                        );
+                        self.plugins.dialog = None;
+                        self.plugins.saved.retain(|item| item.id != plugin.id);
+                        self.plugins.saved.push(plugin.clone());
+                        return self.use_plugin(plugin);
+                    }
+                    Event::Installed(t, result) if Arc::ptr_eq(&t, &d.token) => {
+                        d.busy = false;
+                        match result {
+                            Err(error) => d.error = Some(error),
+                            Ok(plugin) => {
+                                let old = self.plugins.saved.clone();
+                                self.plugins.saved.retain(|item| item.id != plugin.id);
+                                self.plugins.saved.push(plugin.clone());
+                                if old.is_empty() {
+                                    self.plugins.saved = old;
+                                } else {
+                                    self.plugins.dialog = None;
+                                    return self.use_plugin(plugin);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         Task::none()
     }

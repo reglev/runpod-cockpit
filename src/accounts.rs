@@ -13,7 +13,6 @@ use std::sync::Arc;
 pub enum Screen {
     Setup,
     Dashboard,
-    Demo,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +51,7 @@ pub enum Source {
     Temporary,
     Vault,
     Runpodctl,
+    Demo,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +93,12 @@ pub struct Session {
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
+impl Session {
+    pub fn is_demo(&self) -> bool {
+        self.source == Source::Demo
+    }
+}
+
 pub struct Accounts {
     pub screen: Screen,
     pub saved: Vec<Account>,
@@ -124,6 +130,20 @@ impl Accounts {
             removal: None,
             busy: false,
             connecting,
+        }
+    }
+
+    pub fn demo() -> Self {
+        Self {
+            screen: Screen::Dashboard,
+            saved: Vec::new(),
+            config_available: false,
+            form: Form::default(),
+            session: Some(crate::demo::session()),
+            removal: None,
+            busy: false,
+            connecting: false,
+            error: None,
         }
     }
 
@@ -179,7 +199,7 @@ impl Accounts {
             Source::Vault => {
                 let _ = settings::write("connection", &format!("account:{}", account.id));
             }
-            Source::Temporary => {}
+            Source::Temporary | Source::Demo => {}
         }
         let client = match Runpod::new(key) {
             Ok(client) => client,
@@ -203,6 +223,10 @@ impl Accounts {
         let Some(session) = &self.session else {
             return Task::none();
         };
+        if session.is_demo() {
+            self.busy = false;
+            return Task::none();
+        }
         let client = session.client.clone();
         self.busy = true;
         Task::perform(
@@ -313,17 +337,17 @@ impl Accounts {
                     session.snapshot = Some(snapshot);
                 }
             }
-            Event::Disconnect | Event::Demo => {
+            Event::Demo => {}
+            Event::Disconnect => {
+                let was_demo = self.session.as_ref().is_some_and(Session::is_demo);
                 self.connecting = false;
-                self.config_available = runpodctl::available();
+                if !was_demo {
+                    self.config_available = runpodctl::available();
+                }
                 self.session = None;
                 self.form = Form::default();
                 self.removal = None;
-                self.screen = if matches!(event, Event::Demo) {
-                    Screen::Demo
-                } else {
-                    Screen::Setup
-                };
+                self.screen = Screen::Setup;
             }
         }
         Task::none()
