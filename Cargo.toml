@@ -13,7 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "6"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tempfile = "3"
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"
 reqwest = { version = "0.12", default-features = false }
 serde = { version = "1", features = ["derive"] }
