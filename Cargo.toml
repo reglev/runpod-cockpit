@@ -10,7 +10,7 @@ runpod-plugin-api = { git = "https://github.com/reglev/runpod-rs.git", rev = "ae
 runpod-workflows = { git = "https://github.com/reglev/runpod-rs.git", rev = "aea8603fb8ff99bf989eda7a44530155bd02bc27" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "x11", "wayland", "canvas", "image-without-codecs", "tokio", "fira-sans"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-dirs = "6"
+dirs = "7"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tempfile = "3"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
