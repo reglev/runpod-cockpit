@@ -135,6 +135,8 @@ pub struct Browser {
     pub trusted: bool,
     pub retry: bool,
     pub delay: u64,
+    pub(crate) demo: bool,
+    pub(crate) demo_request: Option<(Arc<()>, Box<runpod_workflows::Request>)>,
     llm: Group,
     comfy: Group,
 }
@@ -173,6 +175,8 @@ impl Default for Browser {
             trusted: false,
             retry: true,
             delay: 30,
+            demo: false,
+            demo_request: None,
             llm: Group::default(),
             comfy: Group::default(),
         }
@@ -243,6 +247,7 @@ fn find_conflict(
     profiles: &[Profile],
     root: &Path,
     kind: Kind,
+    demo: bool,
 ) -> Option<actions::Conflict> {
     let snapshot = snapshot?;
     let pods = snapshot.pods.as_ref().ok()?;
@@ -280,7 +285,8 @@ fn find_conflict(
             let other = profiles
                 .iter()
                 .find(|profile| profile.pod_name.as_deref() == Some(pod.name.as_str()));
-            let inplace = kind == Kind::Llm
+            let inplace = !demo
+                && kind == Kind::Llm
                 && other.is_some_and(|other| {
                     other.volume_name == profile.volume_name
                         && other.location == profile.location
@@ -305,13 +311,123 @@ fn find_conflict(
 }
 
 impl Browser {
+    pub(crate) fn demo() -> Self {
+        let mut browser = Self {
+            account: Some(crate::demo::ACCOUNT_ID.into()),
+            kind: Kind::Llm,
+            trusted: true,
+            auto: true,
+            demo: true,
+            ..Self::default()
+        };
+        let llm = crate::demo::catalog(Kind::Llm);
+        let comfy = crate::demo::catalog(Kind::Comfyui);
+        browser.llm = Group {
+            selection: Selection {
+                root: "/demo/llm-studio".into(),
+                id: Some("inference".into()),
+            },
+            data: Some(llm),
+            loading: None,
+            failed: false,
+        };
+        browser.comfy = Group {
+            selection: Selection {
+                root: "/demo/comfyui-studio".into(),
+                id: Some("studio".into()),
+            },
+            data: Some(comfy),
+            loading: None,
+            failed: false,
+        };
+        browser.plugins.saved = crate::demo::plugins();
+        let snapshot = crate::demo::snapshot();
+        if let Some(profile) = browser.llm.selected() {
+            let status = crate::demo::profile_status(profile, Kind::Llm, &snapshot);
+            browser.status = Some(status);
+            browser.status_checked = Some(Instant::now());
+            browser.log_action = Some(Action::Status);
+            browser.log_profile = Some(profile.id.clone());
+            browser.log_status = Some((crate::demo::status_duration(), Ok(status)));
+        }
+        browser
+    }
+
+    pub(crate) fn demo_load(&mut self, kind: Kind) {
+        let data = crate::demo::catalog(kind);
+        let group = self.group(kind);
+        group.loading = None;
+        group.failed = false;
+        if group.selected().is_none() {
+            group.selection.id = data
+                .active
+                .clone()
+                .or_else(|| data.profiles.first().map(|profile| profile.id.clone()));
+        }
+        group.data = Some(data);
+        self.trusted = true;
+        if self.kind == kind {
+            let renamed = self.renamed.clone();
+            self.invalidate_status();
+            self.renamed = renamed;
+        }
+    }
+
+    pub(crate) fn demo_rename_confirm(&mut self) {
+        let Some(old) = self.renaming.take() else {
+            return;
+        };
+        let new = self.rename_value.trim().to_owned();
+        let error = if old == "@root" || old == "config.env" {
+            Some(actions::RenameError::Root)
+        } else if !actions::valid_name(&new) || new == "config.env" || new == "@root" {
+            Some(actions::RenameError::Invalid)
+        } else {
+            let group = self.current();
+            let Some(data) = &group.data else {
+                self.renaming = None;
+                return;
+            };
+            if group.selection.id.as_deref() != Some(old.as_str()) {
+                Some(actions::RenameError::Missing)
+            } else if data.profiles.iter().any(|profile| profile.id == new) {
+                Some(actions::RenameError::Exists)
+            } else {
+                None
+            }
+        };
+        if let Some(error) = error {
+            self.renaming = Some(old);
+            self.rename_error = Some(error);
+            return;
+        }
+        let kind = self.kind;
+        let group = self.group(kind);
+        if let Some(data) = &mut group.data {
+            let data = Arc::make_mut(data);
+            if let Some(profile) = data.profiles.iter_mut().find(|profile| profile.id == old) {
+                profile.id = new.clone();
+            }
+            if data.active.as_deref() == Some(old.as_str()) {
+                data.active = Some(new.clone());
+            }
+        }
+        group.selection.id = Some(new.clone());
+        self.rename_value.clear();
+        self.rename_error = None;
+        self.invalidate_status();
+        self.renamed = Some(new);
+        self.outcome = None;
+        self.volume_help = false;
+    }
+
     pub fn mutating(&self) -> bool {
         self.running
             .as_ref()
             .is_some_and(|r| r.action != Action::Status)
     }
     pub fn open(&mut self, account: &str) {
-        if self.account.as_deref() == Some(account) {
+        if self.demo || self.account.as_deref() == Some(account) {
             return;
         }
         let mut prefs = preferences().remove(account).unwrap_or_default();
@@ -448,7 +564,7 @@ impl Browser {
     }
 
     fn save_selection(&self, account: &str) {
-        if cfg!(test) {
+        if cfg!(test) || self.demo {
             return;
         }
         let mut prefs = preferences();
@@ -546,6 +662,10 @@ impl Browser {
             action,
             source: self.source.take(),
         };
+        if self.demo {
+            self.demo_request = Some((token, Box::new(request)));
+            return Task::none();
+        }
         Task::done(Message::Execute(token, Box::new(request)))
     }
 
@@ -561,11 +681,15 @@ impl Browser {
                     .is_none()
                     .then(|| (pod.id.clone(), pod.name.clone()))
             });
-        self.guard_hours = self.selected_context().and_then(|(kind, p, root)| {
-            runpod_workflows::guard_hours(&root, kind, &p.id)
-                .ok()
-                .flatten()
-        });
+        self.guard_hours = if self.demo {
+            None
+        } else {
+            self.selected_context().and_then(|(kind, p, root)| {
+                runpod_workflows::guard_hours(&root, kind, &p.id)
+                    .ok()
+                    .flatten()
+            })
+        };
     }
 
     pub fn can_confirm(&self) -> bool {
@@ -595,7 +719,7 @@ impl Browser {
             .as_ref()
             .map_or(&[][..], |catalog| catalog.profiles.as_slice());
         let root = PathBuf::from(&self.current().selection.root);
-        find_conflict(&profile, snapshot, profiles, &root, self.kind)
+        find_conflict(&profile, snapshot, profiles, &root, self.kind, self.demo)
     }
 
     fn request_start(&mut self, action: Action, snapshot: Option<&Snapshot>) -> Task<Message> {
@@ -623,6 +747,7 @@ impl Browser {
                     .map_or(&[][..], |catalog| catalog.profiles.as_slice()),
                 Path::new(&self.current().selection.root),
                 self.kind,
+                self.demo,
             )
         {
             self.conflict = Some(conflict);
@@ -641,7 +766,7 @@ impl Browser {
     }
 
     pub fn due(&self, now: Instant) -> Option<Message> {
-        if self.plugins.dialog.is_some() {
+        if self.demo || self.plugins.dialog.is_some() {
             return None;
         }
         let group = self.current();
@@ -731,6 +856,10 @@ impl Browser {
             Message::Load if !busy && self.pending.is_none() && self.renaming.is_none() => {
                 self.cancel_status_check();
                 let kind = self.kind;
+                if self.demo {
+                    self.demo_load(kind);
+                    return Task::none();
+                }
                 let root_text = self.current().selection.root.clone();
                 if root_text.is_empty() || self.current().loading.is_some() {
                     return Task::none();
@@ -805,6 +934,7 @@ impl Browser {
                 self.delay = value;
                 return Task::none();
             }
+            Message::Probe if self.demo => return Task::none(),
             Message::Probe if matches!(self.due(Instant::now()), Some(Message::Probe)) => {
                 return self.probe(snapshot);
             }
@@ -837,6 +967,33 @@ impl Browser {
                     || self.renaming.is_some()
                     || (quiet && (!self.auto || !self.trusted))
                 {
+                    return Task::none();
+                }
+                if self.demo {
+                    let Some(snapshot) = snapshot else {
+                        return Task::none();
+                    };
+                    let Some((kind, profile, _)) = self.selected_context() else {
+                        return Task::none();
+                    };
+                    self.cancel_status_check();
+                    let status = crate::demo::profile_status(&profile, kind, snapshot);
+                    let now = Instant::now();
+                    self.status = Some(status);
+                    self.status_error = None;
+                    self.status_checked = Some(now);
+                    self.conflict = if status.pod == PodState::Stopped {
+                        self.selected_conflict(Some(snapshot))
+                    } else {
+                        None
+                    };
+                    if !quiet {
+                        self.logs.clear();
+                        self.log_action = Some(Action::Status);
+                        self.log_profile = Some(profile.id);
+                        self.log_status = Some((crate::demo::status_duration(), Ok(status)));
+                        self.outcome = Some((Action::Status, Ok(())));
+                    }
                     return Task::none();
                 }
                 return self.start_action(Action::Status, quiet);
@@ -967,6 +1124,10 @@ impl Browser {
                 return Task::none();
             }
             Message::RenameConfirm if !busy => {
+                if self.demo {
+                    self.demo_rename_confirm();
+                    return Task::none();
+                }
                 let Some(old) = self.renaming.take() else {
                     return Task::none();
                 };

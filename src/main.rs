@@ -5,7 +5,6 @@ mod demo;
 mod design;
 mod i18n;
 mod live;
-mod log;
 mod settings;
 mod shortcuts;
 #[cfg(test)]
@@ -13,18 +12,9 @@ mod tests;
 mod update;
 mod view;
 
-use demo::{Demo, GROUPS, Op, Pod};
 use design::Design;
 use i18n::Language;
-use iced::{
-    Size, Subscription, time,
-    widget::{
-        image::Handle,
-        text_editor::{Action, Content, Motion},
-    },
-    window,
-};
-use log::LogEntry;
+use iced::{Size, Subscription, time, widget::image::Handle, window};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -83,28 +73,6 @@ fn main() -> iced::Result {
     .run()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Console {
-    Status,
-    Log,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum List {
-    Pods,
-    Volumes,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Dialog {
-    List(List),
-    Rename,
-    Resize(usize),
-    Confirm(Op),
-    FinalVolumeDeletion,
-    Commands,
-    Logs(usize),
-}
 #[derive(Clone, Debug)]
 enum Msg {
     Boot,
@@ -114,28 +82,7 @@ enum Msg {
     Account(accounts::Event),
     Theme(Design),
     Language(Language),
-    Group(&'static str),
-    Profile(String),
-    Refresh,
-    Start,
-    Cancel,
-    Fix,
-    /// Navigate without changing the pod's runtime state.
-    ShowProfile(usize),
-    Retry(bool),
-    Delay(String),
-    Auto(bool),
     Tick(Instant),
-    Clear,
-    Console(Console, Action),
-    Open(Dialog),
-    Close,
-    Input(String),
-    Apply,
-    Toggle(usize, bool),
-    All(bool),
-    Confirm,
-    CopySsh(usize),
 }
 struct App {
     live: live::Dashboard,
@@ -145,63 +92,69 @@ struct App {
     language: Language,
     design: Design,
     icon: Handle,
-    data: Demo,
-    // Current dialog and its input
-    dialog: Option<Dialog>,
-    /// Indices in the current pod or volume list.
-    selected: Vec<usize>,
-    input: String,
-    copied: bool,
-    // Consoles and preferences
-    status: Content,
-    log: Content,
-    entries: std::collections::VecDeque<LogEntry>,
-    retry: bool,
-    delay: String,
-    auto: bool,
-    // Refresh, simulated startup and animation clocks
-    last_check: Instant,
-    starting: Option<Instant>,
+    // Animation clock
     last_frame: Instant,
     phase: f32,
 }
 impl App {
     fn demo() -> Self {
-        let mut app = Self::new();
-        app.boot_pending = false;
-        app.accounts.screen = accounts::Screen::Demo;
-        app
+        // The offline demo must not read local preferences or other files.
+        Self::build(
+            accounts::Accounts::demo(),
+            demo::dashboard(),
+            false,
+            Language::German,
+            Design::Aurora,
+        )
     }
 
     fn new() -> Self {
+        Self::build(
+            accounts::Accounts::new(),
+            live::Dashboard::default(),
+            true,
+            Language::load(),
+            Design::load(),
+        )
+    }
+
+    fn build(
+        accounts: accounts::Accounts,
+        live: live::Dashboard,
+        boot_pending: bool,
+        language: Language,
+        design: Design,
+    ) -> Self {
         let img = logo();
-        let now = Instant::now();
-        let mut app = Self {
-            live: live::Dashboard::default(),
-            boot_pending: true,
-            accounts: accounts::Accounts::new(),
-            language: Language::load(),
-            design: Design::load(),
+        Self {
+            live,
+            boot_pending,
+            accounts,
+            language,
+            design,
             icon: Handle::from_rgba(img.width(), img.height(), img.into_raw()),
-            data: Demo::default(),
-            dialog: None,
-            selected: vec![],
-            input: String::new(),
-            status: Content::new(),
-            log: Content::new(),
-            entries: Default::default(),
-            retry: true,
-            delay: live::starts::DEFAULT_SECONDS.to_string(),
-            auto: true,
-            last_check: now,
-            starting: None,
-            last_frame: now,
+            last_frame: Instant::now(),
             phase: 0.,
-            copied: false,
-        };
-        app.refresh();
-        app.note(LogEntry::Initial);
-        app
+        }
+    }
+
+    pub(crate) fn enter_demo(&mut self) {
+        self.boot_pending = false;
+        self.live = demo::dashboard();
+        self.accounts.screen = accounts::Screen::Dashboard;
+        self.accounts.session = Some(demo::session());
+        self.accounts.form = accounts::Form::default();
+        self.accounts.removal = None;
+        self.accounts.error = None;
+        self.accounts.busy = false;
+        self.accounts.connecting = false;
+    }
+
+    pub(crate) fn is_demo(&self) -> bool {
+        self.accounts
+            .session
+            .as_ref()
+            .is_some_and(accounts::Session::is_demo)
     }
 
     fn subscription(&self) -> Subscription<Msg> {
@@ -229,76 +182,9 @@ impl App {
             ) || self.live.starts.pending())
         {
             1000
-        } else if self.accounts.screen != accounts::Screen::Demo {
-            return Subscription::none();
-        } else if self.starting.is_some() {
-            200
-        } else if self.auto {
-            1000
         } else {
             return Subscription::none();
         };
         time::every(Duration::from_millis(period)).map(Msg::Tick)
-    }
-
-    fn refresh(&mut self) {
-        let labels = self.language.labels();
-        let p = self.data.profile();
-        let v = &self.data.volumes[p.volume];
-        self.status = Content::with_text(&format!(
-            "{:<11}{}\n{:<11}{}\n{:<11}{}\n{:<11}{}\n\n{:<11}{}\n{:<11}{}\n{:<11}{}",
-            labels.profile,
-            p.name,
-            labels.engine,
-            p.engine,
-            "Pod",
-            labels.pod_state(p.pod),
-            "GPU",
-            p.gpu,
-            labels.location,
-            v.dc,
-            labels.volume,
-            v.gb.map_or(labels.removed.into(), |gb| format!("{} · {gb} GB", v.name)),
-            "API",
-            if p.pod == Pod::Running {
-                labels.online
-            } else {
-                labels.offline
-            }
-        ));
-        self.last_check = Instant::now();
-    }
-
-    fn indices(&self, list: List) -> Vec<usize> {
-        match list {
-            List::Pods => self
-                .data
-                .profiles
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.pod != Pod::Missing)
-                .map(|(i, _)| i)
-                .collect(),
-            List::Volumes => self
-                .data
-                .volumes
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| v.gb.is_some())
-                .map(|(i, _)| i)
-                .collect(),
-        }
-    }
-
-    fn valid_delay(&self) -> bool {
-        !self.retry
-            || self
-                .delay
-                .parse::<u32>()
-                .is_ok_and(|s| (5..=3600).contains(&s))
-    }
-
-    fn can_start(&self) -> bool {
-        self.starting.is_none() && self.valid_delay() && self.data.can_start_profile()
     }
 }

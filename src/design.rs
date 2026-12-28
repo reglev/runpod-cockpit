@@ -1,6 +1,6 @@
 use crate::settings;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme, color, mouse, theme::Palette};
+use iced::{Color, Point, Rectangle, Renderer, Theme, color, mouse, theme::Palette};
 
 pub const INK: Color = color!(0xf1f5ff);
 pub const MUTED: Color = color!(0xb2bfd2);
@@ -131,7 +131,6 @@ impl Activity {
 
 pub enum Art {
     Banner(Design, f32, Activity),
-    Metric(usize, Colors),
 }
 
 impl<M> canvas::Program<M> for Art {
@@ -149,14 +148,11 @@ impl<M> canvas::Program<M> for Art {
         let p = Point::new;
         // Tiny Skia tracks the path bounds, excluding the stroke's antialiased
         // fringe. Invalidate the whole banner so moving lines leave no trails.
-        if let Self::Banner(design, ..) = self {
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), design.colors().bg);
-        }
-        match *self {
-            Self::Banner(Design::Aurora, phase, activity) => {
-                aurora::draw(&mut frame, phase, activity)
-            }
-            Self::Banner(Design::Paper, _, activity) => {
+        let Self::Banner(design, phase, activity) = *self;
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), design.colors().bg);
+        match design {
+            Design::Aurora => aurora::draw(&mut frame, phase, activity),
+            Design::Paper => {
                 let signal = activity.color(Design::Paper);
                 for x in (4..w as usize).step_by(12) {
                     for y in [-12., 0., 12.] {
@@ -164,7 +160,7 @@ impl<M> canvas::Program<M> for Art {
                     }
                 }
             }
-            Self::Banner(Design::Darkmode, phase, activity) => {
+            Design::Darkmode => {
                 let signal = activity.color(Design::Darkmode);
                 let n = 10;
                 for i in (0..=n).rev() {
@@ -189,40 +185,6 @@ impl<M> canvas::Program<M> for Art {
                     });
                     frame.stroke(&path, Stroke::default().with_color(ink));
                 }
-            }
-            Self::Metric(i, c) => {
-                let ink = if i == 0 { c.accent } else { c.secondary };
-                frame.fill(&Path::circle(p(20., 20.), 20.), c.field);
-                let stroke = Stroke::default().with_color(ink).with_width(1.8);
-                let path = Path::new(|b| match i {
-                    0 => {
-                        b.rectangle(p(10., 13.), Size::new(20., 14.));
-                        b.move_to(p(10., 18.));
-                        b.line_to(p(30., 18.));
-                        b.move_to(p(14., 23.));
-                        b.line_to(p(19., 23.));
-                    }
-                    1 => {
-                        for y in [11., 22.] {
-                            b.rectangle(p(10., y), Size::new(20., 7.));
-                            b.move_to(p(14., y + 3.5));
-                            b.line_to(p(17., y + 3.5));
-                        }
-                    }
-                    2 => {
-                        b.move_to(p(8., 21.));
-                        for (x, y) in [(14., 21.), (18., 11.), (22., 29.), (26., 21.), (32., 21.)] {
-                            b.line_to(p(x, y));
-                        }
-                    }
-                    _ => {
-                        b.move_to(p(10., 25.));
-                        b.bezier_curve_to(p(6., 7.), p(34., 7.), p(30., 25.));
-                        b.move_to(p(20., 23.));
-                        b.line_to(p(25., 17.));
-                    }
-                });
-                frame.stroke(&path, stroke);
             }
         }
         vec![frame.into_geometry()]

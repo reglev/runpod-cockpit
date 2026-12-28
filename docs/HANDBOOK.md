@@ -50,7 +50,7 @@ the pod creation form.
 | Ctrl+L | Profiles |
 | Ctrl+R | Refresh the current view |
 
-In demo mode, Ctrl+P, Ctrl+N and Ctrl+R are available. Open dialogs take
+All tabs and refresh are available in demo mode too. Open dialogs take
 precedence over keyboard shortcuts.
 
 - **Profile packages:** **Profiles → Add plugin** opens the local
@@ -241,14 +241,18 @@ the Runpod console.
 
 ## Demo without an account
 
-**Open demo** works with local sample data. Actions only change the in-memory
-state until the next start. In the top right, theme and language
-(**English**, **Deutsch**, **Español**) can be selected independently. Both
-settings persist after a restart. The default is German.
-In demo mode, no projects, shell scripts or Runpod services are called.
-To try it out: `llama-local` for the profile switch, `ComfyUI Profile`
-for start/cancel, `Pods → qwen-32b → Restart` for the tunnel repair.
-The GPU retry is only a setting for now. Tests: `cargo test --locked`.
+`--demo` and **Open demo** open the same dashboard as live mode, with the
+Overview, Pods, Volumes, GPU finder and Profiles tabs, including synthetic
+plugins, profiles, GPU offers, pods and volumes. Actions such as deploy, start,
+stop, resize, migrate, profile status/start/stop/rename and plugin setup update
+only the in-memory sample state and finish synchronously. **Disconnect**
+returns to the account selection; **Open demo** starts a fresh dashboard.
+
+In the top right, theme and language (**English**, **Deutsch**, **Español**)
+can be selected independently; demo defaults to German and does not save
+preferences. In demo mode, no projects or shell scripts are read, no dialogs
+open the local filesystem, and no Runpod, vault, browser, SSH or other network
+services are called. Tests: `cargo test --locked`.
 
 ## Shared Rust crates and native CLIs
 

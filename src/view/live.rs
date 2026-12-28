@@ -36,12 +36,16 @@ impl App {
                 self.design.colors(),
                 row![
                     text(&session.account.name).size(21).width(Fill),
-                    badge("LIVE", GREEN),
+                    badge(
+                        if session.is_demo() { "DEMO" } else { "LIVE" },
+                        if session.is_demo() { GOLD } else { GREEN }
+                    ),
                     badge(
                         match session.source {
                             Source::Temporary => labels.temporary,
                             Source::Vault => labels.vault,
                             Source::Runpodctl => "runpodctl",
+                            Source::Demo => "Sample data",
                         },
                         MUTED
                     ),

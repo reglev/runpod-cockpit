@@ -1,7 +1,7 @@
 //! Shared widgets and button styles for the dashboard and dialogs.
 use super::Ui;
 use crate::{
-    Dialog, Msg,
+    Msg,
     design::{Colors, INK, MUTED, RED},
 };
 use iced::{
@@ -144,7 +144,4 @@ pub(super) fn danger(theme: &iced::Theme, status: button::Status) -> button::Sty
 }
 pub(super) fn gap() -> iced::widget::Space {
     space().width(Fill)
-}
-pub(super) fn open(d: Dialog) -> Option<Msg> {
-    Some(Msg::Open(d))
 }

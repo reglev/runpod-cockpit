@@ -144,6 +144,9 @@ impl Job {
 
 impl App {
     pub(crate) fn update_start(&mut self, message: Message) -> Task<Msg> {
+        if self.is_demo() {
+            return self.demo_start(message);
+        }
         let Some(session) = self.accounts.session.as_mut() else {
             return Task::none();
         };
