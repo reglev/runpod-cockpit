@@ -183,6 +183,23 @@ access and requires `--account` and `--confirm` for changes; `stop` and
 stores accounts locally and queries pods and volumes read-only. Commands and
 examples are in the [runpod-rs README](https://github.com/reglev/runpod-rs).
 
+## Contributing: local checks and secret scanning
+
+Credentials must never reach the repository. The CI scans the worktree and
+the whole history with gitleaks, but a leak found there is already published.
+Activate the versioned Git hooks once per clone, so the same scan blocks a
+commit before it exists:
+
+```bash
+tools/install-git-hooks.sh   # sets core.hooksPath=.githooks
+```
+
+`pre-commit` rejects secret-like files (`.env`, private keys, local state),
+runs `gitleaks` over the staged changes (required; install it from the
+[gitleaks releases](https://github.com/gitleaks/gitleaks/releases)) and
+checks formatting. `pre-push` scans the pushed commits and runs the slow CI
+checks. Both can be bypassed deliberately with `--no-verify`.
+
 ## Learn more
 
 [Handbook and keyboard shortcuts](docs/HANDBOOK.md) ·
