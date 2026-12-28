@@ -24,8 +24,10 @@ binary="target/$target/release/runpod-cockpit$exe"
 [ -f "$binary" ] || binary="target/release/runpod-cockpit$exe"
 [ -f "$binary" ] || { echo "Build the release binary first: cargo build --release --locked --target $target" >&2; exit 1; }
 
-# The Windows build uses the GUI subsystem and prints nothing to a console.
-if [ -z "$exe" ]; then
+# The Windows build uses the GUI subsystem and prints nothing to a console;
+# a cross-compiled binary (target != host) cannot run here either.
+host="$(rustc -vV | sed -n 's/^host: //p')"
+if [ -z "$exe" ] && [ "$target" = "$host" ]; then
   [ "$("$binary" --version)" = "Runpod Cockpit $version" ] || {
     echo "Binary reports '$("$binary" --version)', expected 'Runpod Cockpit $version'." >&2
     exit 1
