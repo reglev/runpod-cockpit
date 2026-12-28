@@ -44,10 +44,9 @@ top right; the choice is kept across restarts.
 
 ### From source · Linux, macOS and Windows
 
-You need [Rust](https://rustup.rs/) (stable, 1.95 or newer) and Git with
-HTTPS access (for example via `gh auth login`) to the **private** repository
-[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs). Cargo fetches the
-pinned SDK revision during the build; the finished app needs neither Python nor
+You need [Rust](https://rustup.rs/) (stable, 1.95 or newer) and Git. Cargo
+fetches the pinned SDK revision of
+[`reglev/runpod-rs`](https://github.com/reglev/runpod-rs) during the build; the finished app needs neither Python nor
 `runpodctl`.
 
 ```bash
