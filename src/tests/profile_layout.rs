@@ -581,3 +581,69 @@ fn live_profiles_plugin_dialog_fits_and_waits_for_source_and_workspace_in_all_la
         // Do not apply Install: that would start real workspace setup.
     }
 }
+
+#[test]
+fn live_deploy_retry_controls_stay_visible_without_scrolling_at_minimum_size() {
+    use live::{Edit, Event as Live};
+    use runpod_cockpit::runpod::start::Failure;
+
+    for language in Language::ALL {
+        let mut app = super::pod_form();
+        app.change_language(language);
+        let labels = language.labels();
+        send(
+            &mut app,
+            [
+                Msg::Live(Live::Edit(Edit::Name("sample".into()))),
+                Msg::Live(Live::Edit(Edit::Image("test/image:latest".into()))),
+            ],
+        );
+        click(&mut app, labels.review_pod);
+        click(&mut app, labels.create_now);
+        send(
+            &mut app,
+            [Msg::Live(Live::Deployed(Err(Failure::Refused {
+                capacity: true,
+                message: "HTTP 409 GPU_UNAVAILABLE".into(),
+            })))],
+        );
+        let template: runpod_cockpit::runpod::images::Template = serde_json::from_str(
+            r#"{"id":"test-template","name":"Test Template","image":"test/image:latest","disk":20,"official":true,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":1}}"#,
+        )
+        .unwrap();
+        let form = app.live.editor.as_mut().unwrap();
+        form.template = true;
+        form.selected_image = Some(template);
+        form.mount = Some("models".into());
+        form.ssh = true;
+        form.retry_wait = Some(Instant::now() + Duration::from_secs(30));
+
+        for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
+            let case = format!("{language:?} {}x{}", size.width, size.height);
+            for label in [
+                labels.retry,
+                labels.seconds,
+                labels.end_retry,
+                labels.create_now,
+                labels.charges,
+                "sample",
+                "models → /workspace",
+                labels.enable_ssh,
+            ] {
+                assert_text_visible(&app, size, label, &case);
+            }
+            let countdown = labels.profile_retry_wait.split("{attempt}").next().unwrap();
+            for needle in [labels.no_capacity, countdown] {
+                let target = find_text_containing(&app, size, needle, &case);
+                assert_on_screen(&target, size, needle, &case);
+            }
+            let name = find_text_containing(&app, size, "sample", &case);
+            let charges = find_text_containing(&app, size, labels.charges, &case);
+            let span = charges.bounds().y + charges.bounds().height - name.bounds().y;
+            assert!(
+                span <= 250.5,
+                "{case}: deploy review content needs scrolling ({span} px)"
+            );
+        }
+    }
+}

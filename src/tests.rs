@@ -545,7 +545,7 @@ fn auto_migration_is_opt_in_and_tracks_the_new_pod_without_retrying_the_source()
         ],
     );
     click(&mut app, labels.start);
-    assert_eq!(app.live.starts.seconds, 30);
+    assert_eq!(app.live.starts.retry.seconds, 30);
     assert!(!app.live.editor.as_ref().unwrap().auto_migrate);
     click(&mut app, labels.auto_migrate);
     click(&mut app, labels.confirm);
@@ -906,6 +906,27 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
             .map(|template| template.id.as_str()),
         Some("ollama-cuda")
     );
+    assert_eq!(form.retry.seconds, 30);
+    assert!(form.retry_wait.is_some());
+    send(&mut app, [Msg::Live(Live::Edit(Edit::Delay(1)))]);
+    assert_eq!(app.live.editor.as_ref().unwrap().retry.seconds, 5);
+    send(&mut app, [Msg::Live(Live::Edit(Edit::Delay(99999)))]);
+    assert_eq!(app.live.editor.as_ref().unwrap().retry.seconds, 3600);
+    app.live.editor.as_mut().unwrap().retry.seconds = 30;
+    app.live.editor.as_mut().unwrap().retry_wait = Some(std::time::Instant::now());
+    send(&mut app, [Msg::Live(Live::RetryDeploy)]);
+    assert!(app.live.busy);
+    send(
+        &mut app,
+        [Msg::Live(Live::Deployed(Err(Failure::Refused {
+            capacity: true,
+            message: "HTTP 409 GPU_UNAVAILABLE".into(),
+        })))],
+    );
+    assert!(!app.live.busy);
+    assert!(app.live.editor.as_ref().unwrap().retry_wait.is_some());
+    click(&mut app, labels.end_retry);
+    assert!(app.live.editor.as_ref().unwrap().retry_wait.is_none());
     click(&mut app, labels.create_now);
     assert!(app.live.busy);
     let pod: Pod = serde_json::from_value(serde_json::json!({
