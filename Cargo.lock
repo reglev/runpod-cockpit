@@ -836,6 +836,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
 name = "dirs-sys"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3516,7 +3525,7 @@ dependencies = [
 name = "runpod-cockpit"
 version = "0.1.0"
 dependencies = [
- "dirs",
+ "dirs 7.0.0",
  "iced",
  "iced_test",
  "image",
@@ -3540,7 +3549,7 @@ version = "0.1.0"
 source = "git+https://github.com/reglev/runpod-rs.git?rev=aea8603fb8ff99bf989eda7a44530155bd02bc27#aea8603fb8ff99bf989eda7a44530155bd02bc27"
 dependencies = [
  "chrono",
- "dirs",
+ "dirs 6.0.0",
  "futures-util",
  "keyring",
  "object_store",
@@ -3569,7 +3578,7 @@ source = "git+https://github.com/reglev/runpod-rs.git?rev=aea8603fb8ff99bf989eda
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "dirs",
+ "dirs 6.0.0",
  "fs2",
  "reqwest 0.12.28",
  "runpod-core",
