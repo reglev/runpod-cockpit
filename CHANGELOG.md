@@ -4,6 +4,13 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 
 ## Unreleased
 
+## [0.2.1] – 2026-12-28
+
+First published release of the 0.2 line. The tag v0.2.0 exists, but its release was never published because GitHub could not assign macOS arm64 runners; 0.2.1 contains everything listed under 0.2.0 below.
+
+- Both macOS archives are built on the Intel runner; the Apple Silicon build is cross-compiled.
+- README screenshots show the English UI and the current version.
+
 ## [0.2.0] – 2026-12-28
 
 - Add local profile packages via `runpod-plugin.toml`, choose a workspace and store the assignment per account.
@@ -26,5 +33,6 @@ First versioned Rust release of Runpod Cockpit.
 - Manual GPU selection and optional migration on missing capacity. Local disk copy is experimental.
 - Read-only display of local LLM and ComfyUI profiles.
 
-[0.2.0]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.2.0
+[0.2.1]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.2.1
+[0.2.0]: https://github.com/reglev/runpod-cockpit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.1.0
