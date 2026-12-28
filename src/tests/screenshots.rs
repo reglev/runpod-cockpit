@@ -25,13 +25,13 @@ fn capture(app: &App, name: &str, height: f32) {
 #[ignore = "regenerates documentation screenshots"]
 fn render_readme() {
     let mut demo = App::demo();
-    demo.change_language(Language::German);
+    demo.change_language(Language::English);
     demo.design = Design::Aurora;
     demo.phase = 1.7;
     capture(&demo, "demo", 720.);
 
     let mut app = verified_app();
-    app.change_language(Language::German);
+    app.change_language(Language::English);
     app.design = Design::Aurora;
     app.phase = 2.2;
     let pods = serde_json::from_value(serde_json::json!([
@@ -95,7 +95,7 @@ fn render_profiles_readme() {
     use runpod_plugin_api::{Catalog, Kind, Profile};
 
     let mut app = verified_app();
-    app.change_language(Language::German);
+    app.change_language(Language::English);
     app.design = Design::Aurora;
     app.phase = 1.9;
     let pods = serde_json::from_value(serde_json::json!([
