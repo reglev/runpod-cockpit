@@ -207,7 +207,8 @@ async fn inspect_accepts_a_healthy_loopback_vllm_tunnel() {
         .set_nonblocking(true)
         .expect("nonblocking listener");
     let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Generous: busy CI runners (Windows) may start the probe seconds later.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
