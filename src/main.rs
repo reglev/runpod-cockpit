@@ -179,7 +179,12 @@ impl App {
             && (matches!(
                 self.live.tab,
                 live::Tab::Gpus | live::Tab::Pods | live::Tab::Profiles
-            ) || self.live.starts.pending())
+            ) || self.live.starts.pending()
+                || self
+                    .live
+                    .editor
+                    .as_ref()
+                    .is_some_and(|form| form.retry_wait.is_some()))
         {
             1000
         } else {

@@ -14,6 +14,7 @@ use crate::{
             msg,
             plugins::{Dialog as PluginDialog, Error as PluginError, Event as PluginEvent},
         },
+        retry,
     },
     view::components::{btn, btn_owned, danger},
 };
@@ -88,10 +89,7 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
             return (l.profile_stopping.into(), GOLD);
         }
         if let Some((attempt, deadline)) = b.retry_wait {
-            let seconds = deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .as_secs_f32()
-                .ceil();
+            let seconds = retry::remaining_seconds(deadline, std::time::Instant::now());
             return (
                 l.profile_retry_wait
                     .replace("{attempt}", &attempt.to_string())
@@ -524,11 +522,11 @@ impl App {
                 .label(l.profile_auto)
                 .text_size(14)
                 .on_toggle(|v| msg(Message::Auto(v))),
-            checkbox(b.retry)
+            checkbox(b.retry.enabled)
                 .label(l.profile_retry)
                 .text_size(14)
                 .on_toggle(|v| msg(Message::Retry(v))),
-            pick_list([15, 30, 60, 120, 300], Some(b.delay), |v| msg(
+            pick_list([15, 30, 60, 120, 300], Some(b.retry.seconds), |v| msg(
                 Message::Delay(v)
             ))
             .text_size(14)

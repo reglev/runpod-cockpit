@@ -5,6 +5,7 @@ mod images;
 pub(crate) mod monitor;
 pub(crate) mod profiles;
 pub(crate) mod relocate;
+pub(crate) mod retry;
 pub(crate) mod ssh;
 pub(crate) mod starts;
 use crate::{App, Msg, accounts};
@@ -56,6 +57,8 @@ pub enum Event {
     Review,
     Back,
     Confirm,
+    RetryDeploy,
+    StopDeployRetry,
     Finished(Result<Option<String>, Error>),
     Deployed(Result<Arc<runpod_cockpit::runpod::Pod>, runpod_cockpit::runpod::start::Failure>),
     Shell(String),
@@ -426,7 +429,7 @@ impl App {
                     live.notice = Some(Notice::Failure(Error::UnknownOutcome));
                 }
                 Err(error) => {
-                    form.deploy_error = Some(error);
+                    form.deployment_failed(error);
                     return Task::none();
                 }
             }
@@ -655,6 +658,40 @@ impl App {
                     form.back();
                 }
             }
+            Event::StopDeployRetry => {
+                if let Some(form) = live.editor.as_mut() {
+                    form.retry_wait = None;
+                }
+            }
+            Event::RetryDeploy => {
+                let now = Instant::now();
+                let Some(form) = live.editor.as_mut() else {
+                    return Task::none();
+                };
+                if !form.retry_due(now) {
+                    return Task::none();
+                }
+                let Some(change) = form.confirmed() else {
+                    form.retry_wait = None;
+                    return Task::none();
+                };
+                if !matches!(change, Change::Deploy { .. }) {
+                    return Task::none();
+                }
+                if !change.valid_for(&snapshot) {
+                    form.deploy_error =
+                        Some(runpod_cockpit::runpod::start::Failure::Api(Error::Conflict));
+                    form.retry_wait = None;
+                    return Task::none();
+                }
+                form.begin_deploy();
+                live.busy = true;
+                let client = session.client.clone();
+                return Task::perform(
+                    async move { client.deploy(&change, &snapshot).await.map(Arc::new) },
+                    |result| Msg::Live(Event::Deployed(result)),
+                );
+            }
             Event::Confirm => {
                 let Some(change) = live.editor.as_ref().and_then(Form::confirmed) else {
                     return Task::none();
@@ -676,7 +713,7 @@ impl App {
                 let client = session.client.clone();
                 if matches!(change, Change::Deploy { .. }) {
                     if let Some(form) = live.editor.as_mut() {
-                        form.deploy_error = None;
+                        form.begin_deploy();
                     }
                     live.busy = true;
                     return Task::perform(

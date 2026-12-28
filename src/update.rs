@@ -32,14 +32,8 @@ impl App {
                     && let Some(run) = &b.running
                     && std::sync::Arc::ptr_eq(&run.token, &token)
                 {
-                    return actions::launch(
-                        session.client.clone(),
-                        *request,
-                        run,
-                        b.retry,
-                        b.delay,
-                    )
-                    .map(msg);
+                    return actions::launch(session.client.clone(), *request, run, b.retry)
+                        .map(msg);
                 }
                 return Task::none();
             }
@@ -72,6 +66,17 @@ impl App {
             Msg::Language(language) => self.change_language(language),
             Msg::Tick(now) => {
                 self.tick(now);
+                if !self.is_demo()
+                    && !self.live.busy
+                    && !self.accounts.busy
+                    && self
+                        .live
+                        .editor
+                        .as_ref()
+                        .is_some_and(|form| form.retry_due(now))
+                {
+                    return self.update_live(crate::live::Event::RetryDeploy);
+                }
                 if !self.is_demo()
                     && !self.live.busy
                     && !self.accounts.busy

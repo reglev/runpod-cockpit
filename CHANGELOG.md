@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 ## Unreleased
 
 - `--demo` and **Open demo** now use the regular dashboard with synthetic pods, volumes, GPU offers, profiles and plugins. Demo actions update only in-memory state and never touch projects, the filesystem, the vault or Runpod services.
+- Share the GPU-capacity retry policy across pod creation, starting stopped pods and profile workflows (same 30 s default and 5–3600 s clamp). Pod creation retries explicit capacity refusals with a visible countdown and **Cancel retries**.
 
 ## [0.2.1] – 2026-12-28
 

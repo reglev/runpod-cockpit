@@ -4,7 +4,7 @@ pub(crate) mod actions;
 pub(crate) mod plugins;
 pub(super) mod probe;
 mod workspace;
-use super::{Event, Msg};
+use super::{Event, Msg, retry::Policy};
 use crate::settings;
 use actions::{
     Action, Failure, Outcome, PodState, ProfileStatus, Running, Stage, TotalState, TunnelState,
@@ -133,8 +133,7 @@ pub struct Browser {
     pub percent: Option<u8>,
     pub auto: bool,
     pub trusted: bool,
-    pub retry: bool,
-    pub delay: u64,
+    pub retry: Policy,
     pub(crate) demo: bool,
     pub(crate) demo_request: Option<(Arc<()>, Box<runpod_workflows::Request>)>,
     llm: Group,
@@ -173,8 +172,7 @@ impl Default for Browser {
             percent: None,
             auto: true,
             trusted: false,
-            retry: true,
-            delay: 30,
+            retry: Policy::default(),
             demo: false,
             demo_request: None,
             llm: Group::default(),
@@ -927,11 +925,11 @@ impl Browser {
                 return Task::none();
             }
             Message::Retry(value) => {
-                self.retry = value;
+                self.retry.enabled = value;
                 return Task::none();
             }
             Message::Delay(value) => {
-                self.delay = value;
+                self.retry.set_seconds(value);
                 return Task::none();
             }
             Message::Probe if self.demo => return Task::none(),

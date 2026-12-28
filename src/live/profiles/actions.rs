@@ -1,5 +1,6 @@
 //! Stream safe progress from the shared native Rust controller.
 use super::Message;
+use crate::live::retry::{self, Policy};
 use iced::{
     Task,
     futures::{StreamExt, stream},
@@ -12,7 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::sync::mpsc;
 
@@ -168,12 +169,11 @@ pub fn launch(
     client: runpod_cockpit::runpod::Runpod,
     request: Request,
     run: &Running,
-    retry: bool,
-    delay: u64,
+    policy: Policy,
 ) -> Task<Message> {
     let token = run.token.clone();
     let cancel = run.cancel.clone();
-    let retry = retry && run.action.retryable();
+    let retry_delay = policy.delay().filter(|_| run.action.retryable());
     let (tx, rx) = mpsc::unbounded_channel();
     let worker = async move {
         let mut attempt = 1;
@@ -183,13 +183,12 @@ pub fn launch(
             })
             .await;
             match result {
-                Err(WorkflowFailure::Capacity) if retry && attempt < 100 => {
-                    let _ = tx.send(Message::RetryWait(token.clone(), attempt, delay));
-                    let deadline = Instant::now() + Duration::from_secs(delay);
-                    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    if cancel.load(Ordering::Relaxed) {
+                Err(WorkflowFailure::Capacity)
+                    if retry_delay.is_some() && attempt < retry::MAX_ATTEMPTS =>
+                {
+                    let delay = retry_delay.expect("capacity retry requires a delay");
+                    let _ = tx.send(Message::RetryWait(token.clone(), attempt, delay.as_secs()));
+                    if !retry::wait(delay, &cancel).await {
                         break Err(Failure::Cancelled);
                     }
                     attempt += 1;

@@ -696,9 +696,9 @@ impl App {
 
     pub(crate) fn demo_start(&mut self, message: starts::Message) -> Task<Msg> {
         match message {
-            starts::Message::Retry(value) => self.live.starts.retry = value,
+            starts::Message::Retry(value) => self.live.starts.retry.enabled = value,
             starts::Message::Delay(seconds) => {
-                self.live.starts.seconds = seconds.clamp(5, 3600);
+                self.live.starts.retry.set_seconds(seconds);
             }
             starts::Message::Cancel(id) => {
                 self.live.starts.jobs.remove(&id);
