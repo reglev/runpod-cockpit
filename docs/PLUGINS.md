@@ -1,45 +1,45 @@
-# Profilpakete einrichten
+# Setting up profile packages
 
-Ein Plugin liefert Profilvorlagen. Der **Plugin-Ordner** ist die Quelle; der
-**Arbeitsbereich** ist die persönliche, bearbeitbare Kopie. Du kannst zum
-Beispiel das LLM-Projekt im Download-Ordner entpacken und die Profile unter
-`Dokumente/Runpod/LLM` einrichten. Der Arbeitsbereich ist ein lokaler Ordner,
-kein kostenpflichtiges Network Volume.
+A plugin provides profile templates. The **plugin folder** is the source; the
+**workspace** is your personal, editable copy. For example, you can clone
+[`reglev/runpod-plugins`](https://github.com/reglev/runpod-plugins) into the
+download folder and set up the LLM profiles under `Documents/Runpod/LLM`. The
+workspace is a local folder, not a paid network volume.
 
-## Einrichten
+## Setup
 
-1. Verbinde dein Konto und öffne **Profile → Plugin hinzufügen**.
-2. Wähle unter **Gefundene Plugins** den Eintrag aus. Alternativ öffnest du
-   mit **Durchsuchen…** direkt den Ordner mit `runpod-plugin.toml`.
-3. Wähle einen leeren oder neuen **Arbeitsbereich**. Hast du schon eigene
-   Profile, kannst du deren kompatibles Projektverzeichnis weiterverwenden.
-4. Klicke **Arbeitsbereich einrichten**. Das Cockpit lädt den Profilkatalog.
-   Beim Einrichten wird kein Pod gestartet.
+1. Connect your account and open **Profiles → Add plugin**.
+2. Choose the entry under **Found plugins**. Alternatively, open the folder
+   containing `runpod-plugin.toml` directly via **Browse…**.
+3. Choose an empty or new **workspace**. If you already have your own
+   profiles, you can keep using their compatible project directory.
+4. Click **Set up workspace**. Cockpit loads the profile catalog. Setup does
+   not start a pod.
 
-Unter **Installierte Plugins** wechselst du zwischen registrierten Paketen.
-Die Zuordnung wird pro Konto und Plugin-ID in `plugins.json` im lokalen
-Konfigurationsverzeichnis gespeichert. Eine erneute Einrichtung derselben ID
-ersetzt die Zuordnung. **Deregistrieren** löscht keine Dateien, Pods oder
-Volumes. Für einen unveränderten Original-Checkout wähle beim Einrichten
-einen separaten leeren Arbeitsbereich.
+Under **Installed plugins** you switch between registered packages. The
+assignment is stored per account and plugin ID in `plugins.json` in the local
+configuration directory. Setting up the same ID again replaces the
+assignment. **Unregister** deletes no files, pods or volumes. To keep an
+unchanged original checkout, choose a separate empty workspace during setup.
 
-## Wo sucht das Cockpit?
+## Where does Cockpit look?
 
-- `plugins/` neben der Anwendung und im aktuellen Arbeitsverzeichnis
-- `runpod-cockpit/plugins/` im lokalen Datenverzeichnis des Betriebssystems
-- `../runpod-llm` und `../runpod-comfyui` bei benachbarten Checkouts
+- `plugins/` next to the application and in the current working directory
+- `runpod-cockpit/plugins/` in the operating system's local data directory
+- `../runpod-plugins/llm` and `../runpod-plugins/comfyui` for a neighbouring
+  checkout
 
-Das Cockpit prüft dort die Ordner selbst und ihre direkten Unterordner.
-Es führt beim Suchen keine Programme aus. Eigene Ablageorte wählst du im
-Dialog; die gespeicherte Zuordnung enthält Quelle und Arbeitsbereich.
+Cockpit checks those folders themselves and their direct subfolders. It runs
+no programs while searching. You choose your own locations in the dialog; the
+stored assignment contains source and workspace.
 
-## Ein eigenes Paket erstellen
+## Creating your own package
 
-Kopiere als Ausgangspunkt ein funktionierendes Profil inklusive der zugehörigen
-Modelllisten und Workflows aus dem LLM- oder ComfyUI-Projekt. Beispiel:
+As a starting point, copy a working profile including its model lists and
+workflows from the LLM or ComfyUI plugin. Example:
 
 ```text
-plugins/mein-studio/
+plugins/my-studio/
 ├── runpod-plugin.toml
 └── conf/
     └── studio/
@@ -51,19 +51,19 @@ plugins/mein-studio/
 ```toml
 protocol = 1
 id = "studio.comfy"
-name = "Mein Studio"
+name = "My Studio"
 family = "comfyui"
 capabilities = ["profiles.list", "status", "start", "stop"]
 ```
 
-Verwende eine eigene stabile ID und `family = "llm"` oder `"comfyui"`.
-Bei `runpod.llm` und `runpod.comfyui` ergibt sich die Familie aus der ID.
-Die Profile verwenden das Format der jeweiligen Familie. Die ausführende
-Logik kommt aus dem eingebauten Rust-Controller. Ein `executable`-Eintrag
-startet keine fremde Binärdatei. Zugangsdaten gehören nicht ins Paket.
+Use your own stable ID and `family = "llm"` or `"comfyui"`. For `runpod.llm`
+and `runpod.comfyui`, the family follows from the ID. The profiles use the
+format of their family. The executing logic comes from the built-in Rust
+controller. An `executable` entry starts no foreign binary. Credentials do not
+belong in the package.
 
-Für die CLI ist der persönliche Arbeitsbereich der Wert von `--root`:
+For the CLI, the personal workspace is the value of `--root`:
 
 ```sh
-runpod-comfyui --root "Dokumente/Runpod/ComfyUI" profiles list
+rp --root "Documents/Runpod/ComfyUI" profiles list
 ```

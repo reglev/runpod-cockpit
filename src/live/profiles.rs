@@ -331,8 +331,8 @@ impl Browser {
             account: Some(account.into()),
             plugins,
             kind,
-            llm: group(Kind::Llm, "../runpod-llm"),
-            comfy: group(Kind::Comfyui, "../runpod-comfyui"),
+            llm: group(Kind::Llm, "../runpod-plugins/llm"),
+            comfy: group(Kind::Comfyui, "../runpod-plugins/comfyui"),
             ..Self::default()
         };
     }

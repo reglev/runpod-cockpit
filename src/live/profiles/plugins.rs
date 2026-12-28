@@ -111,8 +111,8 @@ fn discover(roots: &[PathBuf]) -> Vec<Plugin> {
 fn roots() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("plugins"),
-        PathBuf::from("../runpod-llm"),
-        PathBuf::from("../runpod-comfyui"),
+        PathBuf::from("../runpod-plugins/llm"),
+        PathBuf::from("../runpod-plugins/comfyui"),
     ];
     if let Some(p) = dirs::data_local_dir() {
         paths.push(p.join("runpod-cockpit/plugins"));
