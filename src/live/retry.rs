@@ -4,14 +4,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DEFAULT_SECONDS: u64 = 30;
-pub const MIN_SECONDS: u64 = 5;
-pub const MAX_SECONDS: u64 = 3600;
-pub const MAX_ATTEMPTS: u32 = 100;
-pub const CHOICES: [u64; 10] = [5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+pub(crate) const DEFAULT_SECONDS: u64 = 30;
+pub(crate) const MIN_SECONDS: u64 = 5;
+pub(crate) const MAX_SECONDS: u64 = 3600;
+pub(crate) const MAX_ATTEMPTS: u32 = 100;
+pub(crate) const CHOICES: [u64; 10] = [5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Policy {
+pub(crate) struct Policy {
     pub enabled: bool,
     pub seconds: u64,
 }
@@ -26,24 +26,24 @@ impl Default for Policy {
 }
 
 impl Policy {
-    pub fn set_seconds(&mut self, seconds: u64) {
+    pub(crate) fn set_seconds(&mut self, seconds: u64) {
         self.seconds = seconds.clamp(MIN_SECONDS, MAX_SECONDS);
     }
 
-    pub fn delay(&self) -> Option<Duration> {
+    pub(crate) fn delay(&self) -> Option<Duration> {
         self.enabled.then(|| Duration::from_secs(self.seconds))
     }
 }
 
 /// Whole seconds still shown in a countdown, rounding any remainder up.
-pub fn remaining_seconds(deadline: Instant, now: Instant) -> u64 {
+pub(crate) fn remaining_seconds(deadline: Instant, now: Instant) -> u64 {
     let remaining = deadline.saturating_duration_since(now);
     remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
 }
 
 /// Wait for a retry interval while remaining responsive to cancellation.
 /// Returns `false` when the retry was cancelled before the deadline.
-pub async fn wait(delay: Duration, cancel: &AtomicBool) -> bool {
+pub(crate) async fn wait(delay: Duration, cancel: &AtomicBool) -> bool {
     let deadline = Instant::now() + delay;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {

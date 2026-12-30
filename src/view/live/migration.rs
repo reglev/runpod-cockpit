@@ -8,9 +8,10 @@ use crate::{
     App, Msg,
     accounts::Error as AccountError,
     design::{GOLD, GREEN, MUTED, RED},
+    domain::VolumeId,
     i18n::Labels,
     live::{
-        Edit, Event,
+        Edit, EditorEvent, Event, PodMigrationEvent, S3Event, VolumeMigrationEvent,
         relocate::{
             OfferBlock, PodMigration, PodStage, TargetBlocker, VolumeBlocker, VolumeDialogStage,
             VolumeFailure, VolumeMigration, VolumeStage, ranked_offers, target_blockers,
@@ -25,11 +26,37 @@ use iced::{
 };
 use runpod_cockpit::{
     runpod::{Error as ApiError, Snapshot, catalog::Stock},
-    s3::TransferError,
+    s3::{Progress, TransferError},
 };
 
 fn edit(change: Edit) -> Msg {
-    Msg::Live(Event::Edit(change))
+    Msg::Live(Event::Editor(EditorEvent::Edit(change)))
+}
+
+/// One status line for a running transfer: its stage plus file and byte progress.
+pub(super) fn transfer_detail(labels: &Labels, stage: &str, progress: &Progress) -> String {
+    use std::fmt::Write as _;
+    const MEGABYTE: f64 = 1_048_576.0;
+    let mut detail = format!("{}: {stage}", labels.relocation);
+    if progress.files_total > 0 {
+        // Writing to a `String` cannot fail.
+        let _ = write!(
+            detail,
+            " · {}: {}/{} · {:.1}/{:.1} MB",
+            labels.files,
+            progress.files_done,
+            progress.files_total,
+            progress.bytes_done as f64 / MEGABYTE,
+            progress.bytes_total as f64 / MEGABYTE
+        );
+        if progress.verifying {
+            detail.push_str(" · ✓");
+        }
+        if !progress.current.is_empty() {
+            let _ = write!(detail, " · {}", progress.current);
+        }
+    }
+    detail
 }
 
 fn stock_label(labels: &Labels, stock: Stock) -> &'static str {
@@ -103,9 +130,9 @@ impl App {
                 text_input("", &transfers.s3_input)
                     .secure(true)
                     .padding(9)
-                    .on_input(|value| Msg::Live(Event::S3Input(value)))
+                    .on_input(|value| Msg::Live(Event::S3(S3Event::Input(value))))
                     .width(Fill),
-                btn(labels.save_key, Some(Msg::Live(Event::SaveS3)))
+                btn(labels.save_key, Some(Msg::Live(Event::S3(S3Event::Save))))
             ]
             .spacing(8)
             .align_y(Center),
@@ -135,7 +162,7 @@ impl App {
             PodStage::StopFirst { can_stop } => {
                 let mut body = column![
                     text(labels.migrate_stop_first).color(GOLD),
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id))
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str()))
                         .color(MUTED)
                         .size(14),
                 ]
@@ -148,7 +175,9 @@ impl App {
                     actions = actions.push(
                         btn(
                             labels.stop_first,
-                            Some(Msg::Live(Event::MigrateStop(dialog.pod_id.clone()))),
+                            Some(Msg::Live(Event::PodMigration(PodMigrationEvent::Stop(
+                                dialog.pod_id.clone(),
+                            )))),
                         )
                         .style(primary),
                     );
@@ -158,7 +187,7 @@ impl App {
             PodStage::Unavailable => {
                 let body = column![
                     text(labels.direct_migration_unavailable).color(GOLD),
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id))
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str()))
                         .color(MUTED)
                         .size(14),
                 ]
@@ -200,7 +229,9 @@ impl App {
                             }
                             let mut select = btn(
                                 labels.select_offer,
-                                Some(Msg::Live(Event::PickMigrationOffer(item.index))),
+                                Some(Msg::Live(Event::PodMigration(
+                                    PodMigrationEvent::PickOffer(item.index),
+                                ))),
                             );
                             if recommended {
                                 select = select.style(primary);
@@ -267,7 +298,7 @@ impl App {
                     }
                 }
                 let body = column![
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id)).color(MUTED),
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str())).color(MUTED),
                     text(labels.pod_migration_hint).color(MUTED).size(13),
                     rows
                 ]
@@ -339,11 +370,17 @@ impl App {
                 }
                 body = body.push(text(labels.relocation_keeps_source).color(GOLD).size(14));
                 let actions = row![
-                    btn(labels.back, Some(Msg::Live(Event::BackToMigrationOffers))),
+                    btn(
+                        labels.back,
+                        Some(Msg::Live(Event::PodMigration(
+                            PodMigrationEvent::BackToOffers
+                        )))
+                    ),
                     gap(),
                     btn(
                         labels.confirm_migration,
-                        (!needs_s3).then_some(Msg::Live(Event::ConfirmPodMigration))
+                        (!needs_s3)
+                            .then_some(Msg::Live(Event::PodMigration(PodMigrationEvent::Confirm)))
                     )
                     .style(primary)
                 ]
@@ -463,11 +500,18 @@ impl App {
                     body = body.push(container(scrollable(self.s3_key_prompt())).max_height(150));
                     let needs_s3 = self.live.transfers.s3_secret.is_none();
                     let actions = row![
-                        btn(labels.back, Some(Msg::Live(Event::BackToVolumeTargets))),
+                        btn(
+                            labels.back,
+                            Some(Msg::Live(Event::VolumeMigration(
+                                VolumeMigrationEvent::BackToTargets
+                            )))
+                        ),
                         gap(),
                         btn(
                             labels.confirm_volume_migration,
-                            (!needs_s3).then_some(Msg::Live(Event::ConfirmVolumeMigration))
+                            (!needs_s3).then_some(Msg::Live(Event::VolumeMigration(
+                                VolumeMigrationEvent::Confirm
+                            )))
                         )
                         .style(primary)
                     ]
@@ -495,7 +539,7 @@ impl App {
                         }
                     }
                     let mut rows = column![].spacing(8);
-                    for center in centers.iter() {
+                    for center in centers {
                         let blockers = target_blockers(volume, centers, &center.id);
                         let unavailable = !source_blockers.is_empty() || !blockers.is_empty();
                         let mut detail = column![
@@ -532,7 +576,9 @@ impl App {
                         } else {
                             btn(
                                 labels.select_offer,
-                                Some(Msg::Live(Event::PickVolumeTarget(center.id.clone()))),
+                                Some(Msg::Live(Event::VolumeMigration(
+                                    VolumeMigrationEvent::PickTarget(center.id.clone()),
+                                ))),
                             )
                             .into()
                         };
@@ -610,28 +656,14 @@ impl App {
             Some(VolumeStage::Cancelled) => labels.cancelled.to_owned(),
             None => labels.revalidating.to_owned(),
         };
-        let mut detail = format!("{}: {stage_text}", labels.relocation);
-        if progress.files_total > 0 {
-            detail.push_str(&format!(
-                " · {}: {}/{} · {:.1}/{:.1} MB",
-                labels.files,
-                progress.files_done,
-                progress.files_total,
-                progress.bytes_done as f64 / 1_048_576.0,
-                progress.bytes_total as f64 / 1_048_576.0
-            ));
-            if progress.verifying {
-                detail.push_str(" · ✓");
-            }
-            if !progress.current.is_empty() {
-                detail.push_str(&format!(" · {}", progress.current));
-            }
-        }
+        let detail = transfer_detail(labels, &stage_text, &progress);
         let card = column![
             text(detail).color(self.design.colors().accent).size(14),
             row![btn(
                 labels.cancel_transfer,
-                Some(Msg::Live(Event::CancelRelocation(id.to_owned())))
+                Some(Msg::Live(Event::VolumeMigration(
+                    VolumeMigrationEvent::Cancel(VolumeId::from(id))
+                )))
             )]
             .spacing(8)
         ]
@@ -663,7 +695,7 @@ mod tests {
     use crate::{
         Language,
         accounts::{Event as AccountEvent, Source},
-        live::{Event as Live, Tab},
+        live::{Event as Live, Tab, relocate::VolumeMigrationFailure},
     };
     use runpod_cockpit::{
         runpod::{
@@ -684,7 +716,7 @@ mod tests {
 
     fn has(app: &App, label: &str) -> bool {
         let mut ui = iced_test::Simulator::with_size(
-            Default::default(),
+            iced::Settings::default(),
             iced::Size::new(860., 640.),
             app.view(),
         );
@@ -693,7 +725,7 @@ mod tests {
 
     fn click(app: &mut App, label: &'static str) {
         let mut ui = iced_test::Simulator::with_size(
-            Default::default(),
+            iced::Settings::default(),
             iced::Size::new(860., 640.),
             app.view(),
         );
@@ -797,14 +829,14 @@ mod tests {
         );
         send(
             &mut app,
-            [Msg::Live(Live::PodMigrationLoaded {
+            [Msg::Live(Live::PodMigration(PodMigrationEvent::Loaded {
                 account: "test-user".into(),
                 base: snapshot.clone(),
                 pod: "source".into(),
                 fresh: snapshot.clone(),
                 plan: None,
                 offers: Ok(Arc::new(vec![])),
-            })],
+            }))],
         );
         assert!(!app.live.busy);
         assert_eq!(
@@ -899,14 +931,14 @@ mod tests {
         assert!(app.live.busy);
         send(
             &mut app,
-            [Msg::Live(Live::PodMigrationLoaded {
+            [Msg::Live(Live::PodMigration(PodMigrationEvent::Loaded {
                 account: "test-user".into(),
                 base: snapshot.clone(),
                 pod: "source".into(),
                 fresh: snapshot.clone(),
                 plan: Some(Box::new(plan)),
                 offers: Ok(Arc::new(offers)),
-            })],
+            }))],
         );
         assert!(!app.live.busy);
         let dialog = app.live.transfers.pod_migration.as_ref().unwrap();
@@ -914,7 +946,12 @@ mod tests {
         assert!(has(&app, labels.recommended));
         assert!(has(&app, labels.migrate_pod));
         // Select the manual alternative, not the recommended offer.
-        send(&mut app, [Msg::Live(Live::PickMigrationOffer(1))]);
+        send(
+            &mut app,
+            [Msg::Live(Live::PodMigration(PodMigrationEvent::PickOffer(
+                1,
+            )))],
+        );
         let dialog = app.live.transfers.pod_migration.as_ref().unwrap();
         assert_eq!(dialog.stage, PodStage::Confirm);
         assert_eq!(dialog.selected.as_ref().unwrap().id, "gpu2");
@@ -944,13 +981,15 @@ mod tests {
         assert!(app.live.busy);
         send(
             &mut app,
-            [Msg::Live(Live::VolumeMigrationLoaded {
-                account: "test-user".into(),
-                base: snapshot.clone(),
-                volume: "vol1".into(),
-                fresh: snapshot.clone(),
-                centers: Ok(Arc::new(centers())),
-            })],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Loaded {
+                    account: "test-user".into(),
+                    base: snapshot.clone(),
+                    volume: "vol1".into(),
+                    fresh: snapshot.clone(),
+                    centers: Ok(Arc::new(centers())),
+                },
+            ))],
         );
         assert!(!app.live.busy);
         assert_eq!(
@@ -964,18 +1003,10 @@ mod tests {
         // Only the supported, different datacenter is selectable.
         send(
             &mut app,
-            [Msg::Live(Live::PickVolumeTarget("EU-CZ-1".into()))],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("EU-CZ-1".into()),
+            ))],
         );
-        assert!(
-            app.live
-                .transfers
-                .volume_migration
-                .as_ref()
-                .unwrap()
-                .selected
-                .is_none()
-        );
-        send(&mut app, [Msg::Live(Live::PickVolumeTarget("XX-1".into()))]);
         assert!(
             app.live
                 .transfers
@@ -987,7 +1018,24 @@ mod tests {
         );
         send(
             &mut app,
-            [Msg::Live(Live::PickVolumeTarget("US-KS-2".into()))],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("XX-1".into()),
+            ))],
+        );
+        assert!(
+            app.live
+                .transfers
+                .volume_migration
+                .as_ref()
+                .unwrap()
+                .selected
+                .is_none()
+        );
+        send(
+            &mut app,
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("US-KS-2".into()),
+            ))],
         );
         assert_eq!(
             app.live
@@ -1002,7 +1050,12 @@ mod tests {
         assert!(has(&app, labels.volume_migration_keeps));
         assert!(has(&app, labels.confirm_volume_migration));
         // Without an S3 key, confirmation is blocked and nothing is created.
-        send(&mut app, [Msg::Live(Live::ConfirmVolumeMigration)]);
+        send(
+            &mut app,
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Confirm,
+            ))],
+        );
         assert!(matches!(
             app.live.notice,
             Some(crate::live::Notice::MissingS3)
@@ -1011,10 +1064,10 @@ mod tests {
         assert!(app.live.transfers.volume_migration.is_some());
         send(
             &mut app,
-            [Msg::Live(Live::S3Loaded(
+            [Msg::Live(Live::S3(S3Event::Loaded(
                 "test-user".into(),
                 Ok(Secret::new("s3-secret".into())),
-            ))],
+            )))],
         );
         assert!(app.live.transfers.s3_secret.is_some());
         click(&mut app, labels.confirm_volume_migration);
@@ -1040,14 +1093,24 @@ mod tests {
         assert_eq!(snapshot.volumes.as_ref().unwrap().len(), 1);
         assert!(has(&app, labels.cancel_transfer));
         let token = transfer.cancel.clone();
-        send(&mut app, [Msg::Live(Live::CancelRelocation("vol1".into()))]);
+        send(
+            &mut app,
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Cancel("vol1".into()),
+            ))],
+        );
         assert!(token.load(std::sync::atomic::Ordering::Relaxed));
         send(
             &mut app,
-            [Msg::Live(Live::VolumeMigrationFinished(
-                "vol1".into(),
-                token,
-                Err((VolumeFailure::Cancelled, Some("vol-new".into()))),
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Finished(
+                    "vol1".into(),
+                    token,
+                    Err(VolumeMigrationFailure {
+                        reason: VolumeFailure::Cancelled,
+                        target: Some("vol-new".into()),
+                    }),
+                ),
             ))],
         );
         assert!(app.live.transfers.volume_active.is_empty());
@@ -1093,19 +1156,23 @@ mod tests {
         click(&mut app, labels.migrate_volume);
         send(
             &mut app,
-            [Msg::Live(Live::VolumeMigrationLoaded {
-                account: "test-user".into(),
-                base: snapshot.clone(),
-                volume: "vol1".into(),
-                fresh: snapshot.clone(),
-                centers: Ok(Arc::new(centers())),
-            })],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Loaded {
+                    account: "test-user".into(),
+                    base: snapshot.clone(),
+                    volume: "vol1".into(),
+                    fresh: snapshot.clone(),
+                    centers: Ok(Arc::new(centers())),
+                },
+            ))],
         );
         assert!(has(&app, labels.volume_attached_constraint));
         assert!(!has(&app, labels.select_offer));
         send(
             &mut app,
-            [Msg::Live(Live::PickVolumeTarget("US-KS-2".into()))],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("US-KS-2".into()),
+            ))],
         );
         assert!(
             app.live
@@ -1153,19 +1220,23 @@ mod tests {
         click(&mut app, labels.migrate_volume);
         send(
             &mut app,
-            [Msg::Live(Live::VolumeMigrationLoaded {
-                account: "test-user".into(),
-                base: snapshot.clone(),
-                volume: "vol1".into(),
-                fresh: snapshot.clone(),
-                centers: Ok(Arc::new(centers())),
-            })],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::Loaded {
+                    account: "test-user".into(),
+                    base: snapshot.clone(),
+                    volume: "vol1".into(),
+                    fresh: snapshot.clone(),
+                    centers: Ok(Arc::new(centers())),
+                },
+            ))],
         );
         assert!(has(&app, labels.volume_migration_hint));
         assert!(!has(&app, labels.volume_attached_constraint));
         send(
             &mut app,
-            [Msg::Live(Live::PickVolumeTarget("US-KS-2".into()))],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("US-KS-2".into()),
+            ))],
         );
         assert_eq!(
             app.live

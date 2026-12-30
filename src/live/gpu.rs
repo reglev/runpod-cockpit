@@ -5,7 +5,7 @@ use runpod_cockpit::runpod::{
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Sort {
+pub(crate) enum Sort {
     #[default]
     Stock,
     Price,
@@ -15,7 +15,7 @@ pub enum Sort {
 }
 
 #[derive(Clone, Debug)]
-pub enum Filter {
+pub(crate) enum Filter {
     Search(String),
     Cloud(Cloud),
     Count(u32),
@@ -26,7 +26,8 @@ pub enum Filter {
     Sort(Sort),
 }
 
-pub struct Finder {
+#[derive(Debug)]
+pub(crate) struct Finder {
     pub offers: Arc<Vec<Offer>>,
     pub updated: Option<Instant>,
     pub search: String,
@@ -58,7 +59,7 @@ impl Default for Finder {
 
 impl Finder {
     /// Only changes to the requested machine configuration need a new API call.
-    pub fn update(&mut self, filter: Filter) -> bool {
+    pub(crate) fn update(&mut self, filter: Filter) -> bool {
         let old = (self.cloud, self.count);
         match filter {
             Filter::Search(value) => self.search = value,
@@ -73,7 +74,7 @@ impl Finder {
         old != (self.cloud, self.count)
     }
 
-    pub fn matches(&self, snapshot: &Snapshot) -> Vec<(usize, &Offer)> {
+    pub(crate) fn matches(&self, snapshot: &Snapshot) -> Vec<(usize, &Offer)> {
         let search = self.search.to_lowercase();
         let mut rows =
             self.offers

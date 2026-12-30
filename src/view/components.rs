@@ -41,11 +41,11 @@ pub(super) fn btn_owned(label: String, msg: Option<Msg>) -> button::Button<'stat
         .style(secondary)
 }
 
-pub(super) fn shortcut_button<'a>(
-    label: &'a str,
+pub(super) fn shortcut_button(
+    label: &str,
     hint: String,
     msg: Option<Msg>,
-) -> button::Button<'a, Msg> {
+) -> button::Button<'_, Msg> {
     button(
         row![text(label).size(15), text(hint).size(11)]
             .align_y(Center)
@@ -107,7 +107,7 @@ fn secondary(theme: &iced::Theme, status: button::Status) -> button::Style {
             MUTED.scale_alpha(0.65),
             MUTED.scale_alpha(0.14),
         ),
-        _ => (palette.background.weak.color, INK, MUTED.scale_alpha(0.28)),
+        button::Status::Active => (palette.background.weak.color, INK, MUTED.scale_alpha(0.28)),
     };
     button::Style {
         background: Some(bg.into()),

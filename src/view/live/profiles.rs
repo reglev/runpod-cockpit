@@ -8,8 +8,8 @@ use crate::{
         profiles::{
             Message,
             actions::{
-                Action, Confirm, Failure, PodState, ProfileStatus, RenameError, Repair, Stage,
-                TotalState, TunnelState, VolumeState,
+                Action, Confirm, Failure, PodState, ProfileStatus, RenameError, Repair, SourcePod,
+                Stage, TotalState, TunnelState, VolumeState,
             },
             msg,
             plugins::{Dialog as PluginDialog, Error as PluginError, Event as PluginEvent},
@@ -18,7 +18,10 @@ use crate::{
     },
     view::components::{btn, btn_owned, danger},
 };
-use crate::{i18n::Labels, live::profiles::Browser};
+use crate::{
+    i18n::Labels,
+    live::profiles::{Browser, Finished, RetryWait, TimedStatus},
+};
 use iced::{
     Alignment::Center,
     Color, Fill, FillPortion, border,
@@ -29,7 +32,7 @@ use iced::{
 };
 use runpod_plugin_api::Kind;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Choice {
     id: String,
     active: bool,
@@ -88,8 +91,8 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
         if run.cancelling {
             return (l.profile_stopping.into(), GOLD);
         }
-        if let Some((attempt, deadline)) = b.retry_wait {
-            let seconds = retry::remaining_seconds(deadline, std::time::Instant::now());
+        if let Some(RetryWait { attempt, until }) = b.retry_wait {
+            let seconds = retry::remaining_seconds(until, std::time::Instant::now());
             return (
                 l.profile_retry_wait
                     .replace("{attempt}", &attempt.to_string())
@@ -110,13 +113,13 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
     if let Some(conflict) = &b.conflict {
         return (l.profile_other_active.replace("{pod}", &conflict.pod), GOLD);
     }
-    if b.diagnosing {
+    if b.probe.diagnosing {
         return (l.profile_probe_failed.into(), GOLD);
     }
-    if b.status_error == Some(Failure::Status) {
+    if b.health.error == Some(Failure::Status) {
         return (l.profile_status_error.into(), RED);
     }
-    if let Some(err) = b.status_error {
+    if let Some(err) = b.health.error {
         return (
             format!("{} · {}", l.profile_status_error, failure_text(l, err)),
             RED,
@@ -125,7 +128,7 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
     if b.setup_failed() {
         return (l.profile_service_failed.into(), RED);
     }
-    if let Some(report) = b.status {
+    if let Some(report) = b.health.report {
         let (label, color) = match (report.volume, report.pod, report.tunnel, report.total) {
             (VolumeState::Full, ..) => (l.profile_volume_full, RED),
             (_, PodState::Starting, ..) => (l.profile_pod_starting, accent),
@@ -143,12 +146,15 @@ fn summary(b: &Browser, l: &Labels, accent: Color) -> (String, Color) {
     if checking {
         return (l.profile_status_checking.into(), MUTED);
     }
-    if let Some((action, Err(err))) = b.outcome
+    if let Some(Finished {
+        action,
+        result: Err(err),
+    }) = b.outcome
         && action != Action::Status
     {
         return (failure_text(l, err), RED);
     }
-    if let Some(id) = &b.renamed {
+    if let Some(id) = &b.rename.done {
         return (l.profile_renamed.replace("{name}", id), GREEN);
     }
     (l.profile_status_unknown.into(), MUTED)
@@ -287,7 +293,7 @@ impl App {
         );
         if let Some(run) = &b.running {
             if run.action == Action::Status {
-                if b.status.is_some() {
+                if b.health.report.is_some() {
                     bar = bar.push(text(l.profile_status_checking).size(13).color(MUTED));
                 }
             } else if !run.quiet {
@@ -302,7 +308,11 @@ impl App {
                 }
                 if let Some(percent) = b.percent {
                     bar = bar
-                        .push(progress_bar(0.0..=100., percent as f32).length(90).girth(6))
+                        .push(
+                            progress_bar(0.0..=100., f32::from(percent))
+                                .length(90)
+                                .girth(6),
+                        )
                         .push(text(format!("{percent}%")).size(14));
                 }
                 bar = bar.push(
@@ -339,7 +349,7 @@ impl App {
                         tooltip::Position::Top,
                     ));
                 }
-                if let Some(status) = b.status {
+                if let Some(status) = b.health.report {
                     let repair = match status.repair() {
                         Repair::None if b.setup_failed() => Some((l.fix, msg(Message::Repair))),
                         Repair::None => None,
@@ -387,8 +397,8 @@ impl App {
             .running
             .as_ref()
             .is_some_and(|run| run.action != Action::Status)
-            || b.pending.is_some()
-            || b.renaming.is_some()
+            || b.review.pending.is_some()
+            || b.rename.editing.is_some()
             || loading;
         let mut groups = row![].spacing(6).align_y(Center);
         for (kind, label) in [(Kind::Llm, l.llm), (Kind::Comfyui, l.comfy)] {
@@ -463,7 +473,7 @@ impl App {
             .flat_map(|c| &c.profiles)
             .map(|p| Choice {
                 id: p.id.clone(),
-                active: group.active_pod(p, snapshot).is_some(),
+                active: crate::live::profiles::active_pod(p, snapshot).is_some(),
             })
             .collect::<Vec<_>>();
         let selected = choices.iter().find(|p| p.id == profile.id).cloned();
@@ -485,7 +495,8 @@ impl App {
                 (!locked && profile.id != "@root").then(|| msg(Message::RenameStart)),
             ));
         let ready = b
-            .status
+            .health
+            .report
             .is_some_and(|r| r.total == TotalState::Ready || r.pod == PodState::Starting);
         let mut actions = row![
             btn(l.start, (!locked && !ready).then(|| msg(Message::Start))).style(primary),
@@ -518,17 +529,17 @@ impl App {
             );
         }
         let options = row![
-            checkbox(b.auto)
+            checkbox(b.options.auto)
                 .label(l.profile_auto)
                 .text_size(14)
                 .on_toggle(|v| msg(Message::Auto(v))),
-            checkbox(b.retry.enabled)
+            checkbox(b.options.retry.enabled)
                 .label(l.profile_retry)
                 .text_size(14)
                 .on_toggle(|v| msg(Message::Retry(v))),
-            pick_list([15, 30, 60, 120, 300], Some(b.retry.seconds), |v| msg(
-                Message::Delay(v)
-            ))
+            pick_list([15, 30, 60, 120, 300], Some(b.options.retry.seconds), |v| {
+                msg(Message::Delay(v))
+            })
             .text_size(14)
             .padding(4),
             text(l.seconds).size(14).color(MUTED)
@@ -548,7 +559,7 @@ impl App {
                 single(value.as_deref().unwrap_or("—"), crate::design::INK, 13)
             ]);
         }
-        if let Some(r) = b.status {
+        if let Some(r) = b.health.report {
             for (label, ink) in status_lines(l, r) {
                 details = details.push(single(label, ink, 13));
             }
@@ -559,7 +570,7 @@ impl App {
             details = details.push(single(l.profile_local, MUTED, 13));
         }
         let mut log_header = row![text(l.log).size(17).width(Fill)].align_y(Center);
-        if let Some((action, result)) = b.outcome
+        if let Some(Finished { action, result }) = b.outcome
             && b.running.is_none()
             && action != Action::Status
         {
@@ -568,19 +579,19 @@ impl App {
                 Err(error) => (failure_text(l, error), RED),
             };
             log_header = log_header.push(text(message).size(13).color(ink));
-        } else if let Some(action) = b.log_action {
+        } else if let Some(action) = b.log.action {
             log_header = log_header.push(text(title(l, action)).size(13).color(MUTED));
         }
-        let output = if let Some((elapsed, result)) = b.log_status {
+        let output = if let Some(TimedStatus { elapsed, result }) = b.log.status {
             let lines = match result {
                 Err(err) => failure_text(l, err),
                 Ok(report) => status_lines(l, report).map(|(label, _)| label).join("\n"),
             };
             format!("{} · {} ms\n{lines}", profile.id, elapsed.as_millis())
-        } else if b.logs.is_empty() {
+        } else if b.log.lines.is_empty() {
             l.empty.to_owned()
         } else {
-            b.logs.iter().cloned().collect::<Vec<_>>().join("\n")
+            b.log.lines.iter().cloned().collect::<Vec<_>>().join("\n")
         };
         let log = scrollable(
             text(output)
@@ -608,7 +619,7 @@ impl App {
         let body = column![panel(colors, controls).padding(8).width(Fill), panes]
             .spacing(9)
             .height(Fill);
-        let dialog = if let Some(confirm) = &b.pending {
+        let dialog = if let Some(confirm) = &b.review.pending {
             let (question, warning) = match confirm {
                 Confirm::Start => (l.profile_start_question, l.profile_start_warning),
                 Confirm::Repair => (l.profile_repair_question, l.profile_repair_warning),
@@ -622,13 +633,13 @@ impl App {
                 text(&profile.id).color(colors.accent),
                 text(warning).color(GOLD),
             ];
-            if let Some((id, name)) = &b.source {
+            if let Some(SourcePod { id, name }) = &b.review.source {
                 form = form.push(text(format!("Pod: {name} · {id}")));
             }
             if *confirm == Confirm::Stop {
-                if let Some((_, name)) = &b.source {
+                if let Some(SourcePod { name, .. }) = &b.review.source {
                     form = form.push(
-                        text_input(name, &b.confirm_name)
+                        text_input(name, &b.review.confirm_name)
                             .on_input(|v| msg(Message::ConfirmName(v)))
                             .padding(8),
                     );
@@ -637,7 +648,7 @@ impl App {
                 }
             } else if *confirm == Confirm::Start {
                 form = form.push(
-                    text(b.guard_hours.map_or_else(
+                    text(b.review.guard_hours.map_or_else(
                         || l.profile_no_guard.to_owned(),
                         |hours| l.profile_guard.replace("{hours}", &hours.to_string()),
                     ))
@@ -655,21 +666,21 @@ impl App {
                 ]
                 .spacing(10),
             )
-        } else if let Some(old) = &b.renaming {
+        } else if let Some(old) = &b.rename.editing {
             let mut form = column![
                 text(l.profile_new_name).size(18),
-                text_input(old, &b.rename_value)
+                text_input(old, &b.rename.value)
                     .on_input(|v| msg(Message::RenameInput(v)))
                     .on_submit(msg(Message::RenameConfirm))
                     .padding(8),
                 text(l.profile_rename_warning.replace("{old}", old).replace(
                     "{new}",
-                    &b.rename_value.chars().take(64).collect::<String>()
+                    &b.rename.value.chars().take(64).collect::<String>()
                 ))
                 .size(14)
                 .color(MUTED)
             ];
-            if let Some(error) = b.rename_error {
+            if let Some(error) = b.rename.error {
                 form = form.push(text(rename_error_text(l, error)).color(RED));
             }
             form.push(

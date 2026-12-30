@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The earlier Python version is archived as [`python-final`](https://github.com/reglev/runpod-cockpit/tree/python-final).
 
+## Unreleased
+
+- The interface starts in English until a language is chosen; it used to start in German. A saved choice is kept.
+- When SSH itself fails (exit code 255), the console adds a hint about registering the key or choosing another identity; the handbook has a new Troubleshooting section.
+- The SSH console no longer fails silently when the first terminal found exits at once: the next one is tried, Windows Terminal is used under WSL, and a notice appears if none starts.
+- Under WSL the window opens through X11. WSLg's Wayland compositor could crash on the first click and end the Cockpit.
+- An unreadable plugin registry or profile selection is no longer replaced by an empty one. Preferences that cannot be read or saved are reported on stderr.
+- Internal restructuring without a change to the interface: per-area event handlers for the live dashboard, typed IDs and pod states, `Debug` on every type and a lint policy in `Cargo.toml`.
+
 ## [0.2.2] – 2026-12-29
 
 - `--demo` and **Open demo** now use the regular dashboard with synthetic pods, volumes, GPU offers, profiles and plugins. Demo actions update only in-memory state and never touch projects, the filesystem, the vault or Runpod services.

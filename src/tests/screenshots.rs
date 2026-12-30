@@ -4,8 +4,11 @@ use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
 use std::sync::Arc;
 
 fn capture(app: &App, name: &str, height: f32) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(1180., height), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(1180., height),
+        app.view(),
+    );
     let dir = tempfile::tempdir().unwrap();
     ui.snapshot(&app.design.theme())
         .unwrap()
@@ -35,15 +38,24 @@ fn render_readme() {
     app.design = Design::Aurora;
     app.phase = 2.2;
     let pods = serde_json::from_value(serde_json::json!([
-        {"id":"studio01","name":"ComfyUI · Studio","status":"RUNNING","gpu":{"id":"RTX 4090","count":1},"cost":0.59,"dataCenterId":"EU-RO-1","runtime":{"uptime":810},"ports":["8188/http"],"actions":["restart","stop","terminate"]},
-        {"id":"inference02","name":"Ollama · Inference","status":"RUNNING","gpu":{"id":"RTX 3090","count":1},"cost":0.32,"dataCenterId":"EU-CZ-1","runtime":{"uptime":1700},"ports":["11434/http"],"actions":["restart","stop","terminate"]},
-        {"id":"training03","name":"LoRA · Training","status":"EXITED","gpu":{"id":"A100 80 GB","count":1},"cost":1.39,"dataCenterId":"US-KS-2","actions":["start","terminate"]}
-    ])).unwrap();
+        {"id":"studio01","name":"ComfyUI · Studio","status":"RUNNING","gpu":{"id":"RTX 4090",
+            "count":1},"cost":0.59,"dataCenterId":"EU-RO-1","runtime":{"uptime":810},
+            "ports":["8188/http"],"actions":["restart","stop","terminate"]},
+        {"id":"inference02","name":"Ollama · Inference","status":"RUNNING","gpu":{"id":"RTX 3090",
+            "count":1},"cost":0.32,"dataCenterId":"EU-CZ-1","runtime":{"uptime":1700},
+            "ports":["11434/http"],"actions":["restart","stop","terminate"]},
+        {"id":"training03","name":"LoRA · Training","status":"EXITED","gpu":{"id":"A100 80 GB",
+            "count":1},"cost":1.39,"dataCenterId":"US-KS-2","actions":["start","terminate"]}
+    ]))
+    .unwrap();
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"},
+        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"},
         {"id":"vol02","name":"LLM · Models","size":150,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD","dataCenter":"US-KS-2"}
-    ])).unwrap();
+        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD",
+            "dataCenter":"US-KS-2"}
+    ]))
+    .unwrap();
     send(
         &mut app,
         [
@@ -99,13 +111,17 @@ fn render_profiles_readme() {
     app.design = Design::Aurora;
     app.phase = 1.9;
     let pods = serde_json::from_value(serde_json::json!([
-        {"id":"pod-studio-01","name":"llm-studio","status":"RUNNING","cost":0.0,"mounts":{"network":[{"volumeId":"vol-models-01","path":"/workspace"}]}},
-        {"id":"pod-coding-02","name":"llm-coding","status":"EXITED","cost":0.0,"mounts":{"network":[{"volumeId":"vol-coding-02","path":"/workspace"}]}}
+        {"id":"pod-studio-01","name":"llm-studio","status":"RUNNING","cost":0.0,
+            "mounts":{"network":[{"volumeId":"vol-models-01","path":"/workspace"}]}},
+        {"id":"pod-coding-02","name":"llm-coding","status":"EXITED","cost":0.0,
+            "mounts":{"network":[{"volumeId":"vol-coding-02","path":"/workspace"}]}}
     ]))
     .unwrap();
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol-models-01","name":"llm-models","size":120,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol-coding-02","name":"coding-models","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"}
+        {"id":"vol-models-01","name":"llm-models","size":120,"type":"STANDARD",
+            "dataCenter":"EU-CZ-1"},
+        {"id":"vol-coding-02","name":"coding-models","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"}
     ]))
     .unwrap();
     send(
@@ -123,7 +139,7 @@ fn render_profiles_readme() {
     app.accounts.session.as_mut().unwrap().account.name = "Beispielstudio".into();
     let browser = &mut app.live.profiles;
     browser.kind = Kind::Llm;
-    browser.auto = true;
+    browser.options.auto = true;
     let group = browser.current_mut();
     group.selection.root = "/synthetic/projects/llm-studio".into();
     group.selection.id = Some("studio".into());
@@ -160,17 +176,17 @@ fn render_profiles_readme() {
             },
         ],
     }));
-    browser.status = Some(ProfileStatus {
+    browser.health.report = Some(ProfileStatus {
         volume: VolumeState::Ready,
         pod: PodState::Ready,
         tunnel: TunnelState::Ready,
         total: TotalState::Ready,
     });
-    browser.log_action = Some(Action::Status);
-    browser.log_profile = Some("studio".into());
-    browser.log_status = Some((
-        std::time::Duration::from_millis(536),
-        Ok(browser.status.unwrap()),
-    ));
+    browser.log.action = Some(Action::Status);
+    browser.log.profile = Some("studio".into());
+    browser.log.status = Some(live::profiles::TimedStatus {
+        elapsed: std::time::Duration::from_millis(536),
+        result: Ok(browser.health.report.unwrap()),
+    });
     capture(&app, "profiles", 760.);
 }

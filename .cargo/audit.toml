@@ -8,4 +8,12 @@ ignore = [
   # lru 0.16 via the GUI renderer stack; patched only in 0.18.2+, which the
   # upstream GUI crates have not adopted yet. Unsound API, no known exploit.
   "RUSTSEC-2026-0253",
+  # zbus 4.4.0 and zvariant 4.2.0 are in Cargo.lock only through keyring's
+  # optional `secret-service` backend, which is not enabled: the SDK uses
+  # `sync-secret-service` (libdbus). `cargo tree --target all` shows that
+  # neither crate is built. No 4.x release is patched; the entries go away
+  # with the keyring 4 migration in runpod-rs. The zbus 5 and zvariant 5 that
+  # are built (via rfd) are at the patched 5.19.2 and 5.15.2.
+  "RUSTSEC-2026-0740",
+  "RUSTSEC-2026-0741",
 ]

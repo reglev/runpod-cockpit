@@ -1,5 +1,5 @@
 //! Process UI messages and apply state changes.
-use crate::{App, Design, Msg};
+use crate::{App, Design, Msg, live::EditorEvent};
 use iced::Task;
 use std::time::{Duration, Instant};
 
@@ -23,16 +23,16 @@ impl App {
                 token,
                 request,
             ))) => {
-                if self.is_demo() {
-                    return self.demo_profile_execute(token, *request);
-                }
                 use crate::live::profiles::{actions, msg};
+                if self.is_demo() {
+                    return self.demo_profile_execute(token, &request);
+                }
                 let b = &self.live.profiles;
                 if let Some(session) = &self.accounts.session
                     && let Some(run) = &b.running
-                    && std::sync::Arc::ptr_eq(&run.token, &token)
+                    && run.token == token
                 {
-                    return actions::launch(session.client.clone(), *request, run, b.retry)
+                    return actions::launch(session.client.clone(), *request, run, b.options.retry)
                         .map(msg);
                 }
                 return Task::none();
@@ -60,7 +60,7 @@ impl App {
             Msg::Theme(design) => {
                 self.design = design;
                 if !self.is_demo() {
-                    let _ = design.save();
+                    design.save();
                 }
             }
             Msg::Language(language) => self.change_language(language),
@@ -75,7 +75,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|form| form.retry_due(now))
                 {
-                    return self.update_live(crate::live::Event::RetryDeploy);
+                    return self.update_live(crate::live::Event::Editor(EditorEvent::RetryDeploy));
                 }
                 if !self.is_demo()
                     && !self.live.busy
@@ -116,7 +116,7 @@ impl App {
     pub(super) fn change_language(&mut self, language: crate::Language) {
         self.language = language;
         if !self.is_demo() {
-            let _ = language.save();
+            language.save();
         }
     }
 

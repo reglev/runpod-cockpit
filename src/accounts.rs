@@ -7,21 +7,40 @@ use runpod_cockpit::{
     runpodctl,
     vault::{self, Account, Secret},
 };
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Screen {
+pub(crate) enum Screen {
     Setup,
     Dashboard,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Error {
+pub(crate) enum Error {
     Config(runpodctl::Error),
     Api(runpod::Error),
     Vault(vault::Error),
     Browser,
     Mismatch,
+}
+
+// Diagnostic text only. The interface shows translated labels instead.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(error) => write!(f, "runpodctl configuration error: {error:?}"),
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Vault(error) => write!(f, "credential vault error: {error:?}"),
+            Self::Browser => f.write_str("the browser could not be opened"),
+            Self::Mismatch => f.write_str("the saved key belongs to a different account"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn connection_preference() -> String {
+    settings::load(settings::Key::Connection).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +66,7 @@ fn auto_target(preference: &str, saved: &[Account], config: bool) -> Option<Auto
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Source {
+pub(crate) enum Source {
     Temporary,
     Vault,
     Runpodctl,
@@ -55,7 +74,7 @@ pub enum Source {
 }
 
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     Name(String),
     Key(Secret),
     Reveal,
@@ -78,28 +97,40 @@ pub enum Event {
     Loaded(Arc<Snapshot>),
 }
 
-#[derive(Default)]
-pub struct Form {
+#[derive(Debug, Default)]
+pub(crate) struct Form {
     pub name: String,
     pub key: Secret,
     pub revealed: bool,
     pub verified: Option<Identity>,
 }
 
-pub struct Session {
+pub(crate) struct Session {
     pub account: Account,
     pub source: Source,
     pub(crate) client: Runpod,
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
+// The API client holds the key and is deliberately left out.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("account", &self.account)
+            .field("source", &self.source)
+            .field("snapshot", &self.snapshot)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
-    pub fn is_demo(&self) -> bool {
+    pub(crate) fn is_demo(&self) -> bool {
         self.source == Source::Demo
     }
 }
 
-pub struct Accounts {
+#[derive(Debug)]
+pub(crate) struct Accounts {
     pub screen: Screen,
     pub saved: Vec<Account>,
     pub config_available: bool,
@@ -112,14 +143,14 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let saved = vault::accounts();
         let config_available = runpodctl::available();
         let accounts = saved.as_ref().map_or(&[][..], Vec::as_slice);
         // Start on the connecting screen whenever an automatic target exists,
         // so the login form is never rendered for a single startup frame.
         let connecting =
-            auto_target(&settings::read("connection"), accounts, config_available).is_some();
+            auto_target(&connection_preference(), accounts, config_available).is_some();
         Self {
             screen: Screen::Setup,
             error: saved.as_ref().err().copied().map(Error::Vault),
@@ -133,7 +164,7 @@ impl Accounts {
         }
     }
 
-    pub fn demo() -> Self {
+    pub(crate) fn demo() -> Self {
         Self {
             screen: Screen::Dashboard,
             saved: Vec::new(),
@@ -147,7 +178,7 @@ impl Accounts {
         }
     }
 
-    pub fn verified_account(&self) -> Option<Account> {
+    pub(crate) fn verified_account(&self) -> Option<Account> {
         let identity = self.form.verified.as_ref()?;
         let name = self.form.name.trim();
         if name.is_empty()
@@ -165,12 +196,12 @@ impl Accounts {
 
     /// Called once after startup. Never runs after a manual disconnect or in
     /// the demo, so switching connections stays under user control.
-    pub fn auto_connect(&mut self) -> Task<Event> {
+    pub(crate) fn auto_connect(&mut self) -> Task<Event> {
         if self.busy || self.session.is_some() || self.screen != Screen::Setup {
             self.connecting = false;
             return Task::none();
         }
-        let preference = settings::read("connection");
+        let preference = connection_preference();
         match auto_target(&preference, &self.saved, runpodctl::available()) {
             Some(AutoTarget::Config) => {
                 self.form = Form::default();
@@ -193,12 +224,11 @@ impl Accounts {
 
     fn enter(&mut self, account: Account, key: Secret, source: Source) -> Task<Event> {
         match source {
-            Source::Runpodctl => {
-                let _ = settings::write("connection", "runpodctl");
-            }
-            Source::Vault => {
-                let _ = settings::write("connection", &format!("account:{}", account.id));
-            }
+            Source::Runpodctl => settings::remember(settings::Key::Connection, "runpodctl"),
+            Source::Vault => settings::remember(
+                settings::Key::Connection,
+                &format!("account:{}", account.id),
+            ),
             Source::Temporary | Source::Demo => {}
         }
         let client = match Runpod::new(key) {
@@ -235,7 +265,7 @@ impl Accounts {
         )
     }
 
-    pub fn update(&mut self, event: Event) -> Task<Event> {
+    pub(crate) fn update(&mut self, event: Event) -> Task<Event> {
         // One outstanding task at a time. Input cannot change between checking a
         // key and receiving the identity associated with that exact key.
         let response = matches!(
@@ -329,7 +359,7 @@ impl Accounts {
             }
             Event::Removed(Ok(list)) => self.saved = list,
             Event::Removed(Err(error)) | Event::Saved(Err(error)) => {
-                self.error = Some(Error::Vault(error))
+                self.error = Some(Error::Vault(error));
             }
             Event::Refresh => return self.refresh(),
             Event::Loaded(snapshot) => {
@@ -386,6 +416,27 @@ async fn connect(account: Account) -> Result<(Account, Secret, Source), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_api_key() {
+        let key = Secret::new("rpa_debug_canary".to_owned());
+        let form = Form {
+            key: key.clone(),
+            ..Form::default()
+        };
+        let session = Session {
+            account: Account {
+                id: "one".into(),
+                name: "One".into(),
+            },
+            source: Source::Temporary,
+            client: Runpod::new(key).expect("client"),
+            snapshot: None,
+        };
+        let output = format!("{form:?} {session:?}");
+        assert!(output.contains("Session"));
+        assert!(!output.contains("rpa_debug_canary"));
+    }
 
     #[test]
     fn startup_uses_saved_preference_then_falls_back() {

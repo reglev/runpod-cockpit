@@ -9,33 +9,39 @@ pub(crate) use labels::Labels;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Language {
+pub(crate) enum Language {
     English,
     German,
     Spanish,
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
+    pub(crate) const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
 
-    pub fn load() -> Self {
-        match settings::read("language").trim() {
-            "en" => Self::English,
-            "es" => Self::Spanish,
-            _ => Self::German,
+    pub(crate) fn load() -> Self {
+        Self::from_saved(settings::load(settings::Key::Language).as_deref())
+    }
+
+    /// The saved choice, or English while none has been made.
+    fn from_saved(code: Option<&str>) -> Self {
+        match code.map(str::trim) {
+            Some("de") => Self::German,
+            Some("es") => Self::Spanish,
+            _ => Self::English,
         }
     }
 
-    pub fn save(self) -> std::io::Result<()> {
+    /// Keep the language for the next start. A failure is reported on stderr.
+    pub(crate) fn save(self) {
         let code = match self {
             Self::English => "en",
             Self::German => "de",
             Self::Spanish => "es",
         };
-        settings::write("language", code)
+        settings::remember(settings::Key::Language, code);
     }
 
-    pub fn labels(self) -> &'static Labels {
+    pub(crate) fn labels(self) -> &'static Labels {
         match self {
             Self::English => &en::LABELS,
             Self::German => &de::LABELS,
@@ -54,8 +60,8 @@ impl fmt::Display for Language {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub struct Choice<T> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Choice<T> {
     pub value: T,
     label: &'static str,
 }
@@ -67,7 +73,7 @@ impl<T> fmt::Display for Choice<T> {
 }
 
 impl Labels {
-    pub fn api_error(&self, error: runpod_cockpit::runpod::Error) -> &'static str {
+    pub(crate) fn api_error(&self, error: runpod_cockpit::runpod::Error) -> &'static str {
         use runpod_cockpit::runpod::Error;
         match error {
             Error::Conflict => self.conflict,
@@ -81,12 +87,27 @@ impl Labels {
         }
     }
 
-    pub fn theme_choice(&self, value: Design) -> Choice<Design> {
+    pub(crate) fn theme_choice(&self, value: Design) -> Choice<Design> {
         let label = match value {
             Design::Aurora => "Aurora",
             Design::Darkmode => self.dark,
             Design::Paper => self.paper,
         };
         Choice { value, label }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_is_used_until_a_language_is_saved() {
+        assert_eq!(Language::from_saved(None), Language::English);
+        assert_eq!(Language::from_saved(Some("")), Language::English);
+        assert_eq!(Language::from_saved(Some("fr")), Language::English);
+        assert_eq!(Language::from_saved(Some("en\n")), Language::English);
+        assert_eq!(Language::from_saved(Some("de\n")), Language::German);
+        assert_eq!(Language::from_saved(Some("es")), Language::Spanish);
     }
 }

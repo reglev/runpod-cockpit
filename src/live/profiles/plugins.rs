@@ -1,6 +1,7 @@
 //! Local profile packs are data, never executable plugins. Registration is
 //! account-scoped; the source can disappear after the workspace is created.
 use super::{Browser, Group, Message, Selection, workspace};
+use crate::domain::{AccountId, RunToken};
 use crate::settings;
 use iced::Task;
 use runpod_plugin_api::Kind;
@@ -11,11 +12,10 @@ use std::{
     sync::Arc,
 };
 
-const FILE: &str = "plugins.json";
 type Registry = BTreeMap<String, Vec<Plugin>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Plugin {
+pub(crate) struct Plugin {
     pub id: String,
     pub name: String,
     pub source: PathBuf,
@@ -23,7 +23,7 @@ pub struct Plugin {
     family: String,
 }
 impl Plugin {
-    pub fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> Kind {
         if self.family == "comfyui" {
             Kind::Comfyui
         } else {
@@ -46,15 +46,15 @@ impl Plugin {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct Choice(pub usize, pub String);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Choice(pub usize, pub String);
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Manifest {
     protocol: u32,
     id: String,
@@ -114,7 +114,7 @@ fn discover(roots: &[PathBuf]) -> Vec<Plugin> {
             if let Some(p) = manifest(&dir)
                 && seen.insert(p.source.clone())
             {
-                found.push(p)
+                found.push(p);
             }
         }
     }
@@ -140,33 +140,47 @@ fn roots() -> Vec<PathBuf> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
+pub(crate) enum Error {
     Invalid,
     NotEmpty,
     Io,
 }
+
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "the plugin source or destination is invalid",
+            Self::NotEmpty => "the destination folder is not empty",
+            Self::Io => "the plugin could not be read or written",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     Open,
     Close,
     Source(String),
     Destination(String),
     Browse(bool),
-    Picked(Arc<()>, bool, Option<PathBuf>),
-    Found(Arc<()>, Arc<Vec<Plugin>>),
+    Picked(RunToken, bool, Option<PathBuf>),
+    Found(RunToken, Arc<Vec<Plugin>>),
     Install,
-    Installed(Arc<()>, Result<Plugin, Error>),
+    Installed(RunToken, Result<Plugin, Error>),
     Use(usize),
     Remove(usize),
 }
-#[derive(Default)]
-pub struct Plugins {
+#[derive(Debug, Default)]
+pub(crate) struct Plugins {
     pub saved: Vec<Plugin>,
     pub dialog: Option<Dialog>,
 }
-#[derive(Default)]
-pub struct Dialog {
-    token: Arc<()>,
+#[derive(Debug, Default)]
+pub(crate) struct Dialog {
+    token: RunToken,
     pub source: String,
     pub destination: String,
     pub found: Arc<Vec<Plugin>>,
@@ -175,42 +189,42 @@ pub struct Dialog {
 }
 
 fn read() -> Result<Registry, Error> {
-    let text = settings::read(FILE);
-    if text.is_empty() {
-        return Ok(Registry::default());
+    match settings::read(settings::Key::Plugins) {
+        Ok(Some(text)) if !text.is_empty() => serde_json::from_str(&text).map_err(|_| Error::Io),
+        Ok(_) => Ok(Registry::default()),
+        Err(_) => Err(Error::Io),
     }
-    serde_json::from_str(&text).map_err(|_| Error::Io)
 }
 impl Plugins {
-    pub fn load(account: &str) -> Self {
+    pub(crate) fn load(account: &AccountId) -> Self {
         Self {
             saved: read()
                 .unwrap_or_default()
-                .remove(account)
+                .remove(account.as_str())
                 .unwrap_or_default(),
             dialog: None,
         }
     }
-    fn save(&self, account: &str) -> Result<(), Error> {
+    fn save(&self, account: &AccountId) -> Result<(), Error> {
         if cfg!(test) {
             return Ok(());
         }
         let mut registry = read()?;
-        registry.insert(account.into(), self.saved.clone());
+        registry.insert(account.to_string(), self.saved.clone());
         settings::write(
-            FILE,
+            settings::Key::Plugins,
             &serde_json::to_string(&registry).map_err(|_| Error::Io)?,
         )
         .map_err(|_| Error::Io)
     }
 }
 
-fn install(source: String, destination: String) -> Result<Plugin, Error> {
+fn install(source: &str, destination: &str) -> Result<Plugin, Error> {
     if source.trim().is_empty() || destination.trim().is_empty() {
         return Err(Error::Invalid);
     }
-    let mut plugin = manifest(Path::new(&source)).ok_or(Error::Invalid)?;
-    let target = std::path::absolute(&destination).map_err(|_| Error::Invalid)?;
+    let mut plugin = manifest(Path::new(source)).ok_or(Error::Invalid)?;
+    let target = std::path::absolute(destination).map_err(|_| Error::Invalid)?;
     plugin.workspace =
         workspace::install(&plugin.source, &target, plugin.kind()).map_err(Error::from)?;
     Ok(plugin)
@@ -227,7 +241,7 @@ impl From<workspace::Error> for Error {
 }
 
 impl Browser {
-    fn use_plugin(&mut self, p: Plugin) -> Task<Message> {
+    fn use_plugin(&mut self, p: &Plugin) -> Task<Message> {
         self.cancel_status_check();
         self.plugins.dialog = None;
         self.kind = p.kind();
@@ -241,15 +255,15 @@ impl Browser {
         self.update(Message::Load, None)
     }
 
-    pub(super) fn plugin_event(&mut self, event: Event, account: &str) -> Task<Message> {
+    pub(super) fn plugin_event(&mut self, event: Event, account: &AccountId) -> Task<Message> {
         if self.demo {
-            return self.plugin_demo(event, account);
+            return self.plugin_demo(event);
         }
         if let Event::Use(index) = event
             && self.plugins.dialog.is_none()
             && let Some(plugin) = self.plugins.saved.get(index).cloned()
         {
-            return self.use_plugin(plugin);
+            return self.use_plugin(&plugin);
         }
         if matches!(event, Event::Open) && self.plugins.dialog.is_none() {
             self.cancel_status_check();
@@ -278,7 +292,7 @@ impl Browser {
         }
         match event {
             Event::Close => self.plugins.dialog = None,
-            Event::Found(t, found) if Arc::ptr_eq(&t, &d.token) => d.found = found,
+            Event::Found(t, found) if t == d.token => d.found = found,
             Event::Source(path) => {
                 d.error = None;
                 d.source = path;
@@ -300,15 +314,15 @@ impl Browser {
                     move |path| Message::Plugin(Event::Picked(token.clone(), destination, path)),
                 );
             }
-            Event::Picked(t, destination, path) if Arc::ptr_eq(&t, &d.token) => {
+            Event::Picked(t, destination, path) if t == d.token => {
                 d.busy = false;
                 if let Some(path) = path {
                     d.error = None;
                     let value = path.to_string_lossy().into_owned();
                     if destination {
-                        d.destination = value
+                        d.destination = value;
                     } else {
-                        d.source = value
+                        d.source = value;
                     }
                 }
             }
@@ -320,14 +334,14 @@ impl Browser {
                 let destination = d.destination.clone();
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || install(source, destination))
+                        tokio::task::spawn_blocking(move || install(&source, &destination))
                             .await
                             .unwrap_or(Err(Error::Io))
                     },
                     move |result| Message::Plugin(Event::Installed(token.clone(), result)),
                 );
             }
-            Event::Installed(token, result) if Arc::ptr_eq(&token, &d.token) => {
+            Event::Installed(token, result) if token == d.token => {
                 d.busy = false;
                 match result {
                     Err(error) => d.error = Some(error),
@@ -339,14 +353,14 @@ impl Browser {
                             self.plugins.saved = old;
                             self.plugins.dialog.as_mut().unwrap().error = Some(Error::Io);
                         } else {
-                            return self.use_plugin(plugin);
+                            return self.use_plugin(&plugin);
                         }
                     }
                 }
             }
             Event::Use(index) => {
                 if let Some(p) = self.plugins.saved.get(index).cloned() {
-                    return self.use_plugin(p);
+                    return self.use_plugin(&p);
                 }
             }
             Event::Remove(index) if index < self.plugins.saved.len() => {
@@ -368,7 +382,7 @@ impl Browser {
         Task::none()
     }
 
-    fn plugin_demo(&mut self, event: Event, _account: &str) -> Task<Message> {
+    fn plugin_demo(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Open if self.plugins.dialog.is_none() => {
                 self.cancel_status_check();
@@ -380,7 +394,7 @@ impl Browser {
             }
             Event::Use(index) if self.plugins.dialog.is_none() => {
                 if let Some(plugin) = self.plugins.saved.get(index).cloned() {
-                    return self.use_plugin(plugin);
+                    return self.use_plugin(&plugin);
                 }
             }
             Event::Remove(index) if index < self.plugins.saved.len() => {
@@ -402,7 +416,7 @@ impl Browser {
                 }
                 match event {
                     Event::Close => self.plugins.dialog = None,
-                    Event::Found(t, found) if Arc::ptr_eq(&t, &d.token) => {
+                    Event::Found(t, found) if t == d.token => {
                         d.found = found;
                     }
                     Event::Source(path) => {
@@ -414,7 +428,7 @@ impl Browser {
                         d.destination = path;
                     }
                     Event::Browse(_) => {}
-                    Event::Picked(t, destination, path) if Arc::ptr_eq(&t, &d.token) => {
+                    Event::Picked(t, destination, path) if t == d.token => {
                         d.busy = false;
                         if let Some(path) = path {
                             d.error = None;
@@ -443,9 +457,9 @@ impl Browser {
                         self.plugins.dialog = None;
                         self.plugins.saved.retain(|item| item.id != plugin.id);
                         self.plugins.saved.push(plugin.clone());
-                        return self.use_plugin(plugin);
+                        return self.use_plugin(&plugin);
                     }
-                    Event::Installed(t, result) if Arc::ptr_eq(&t, &d.token) => {
+                    Event::Installed(t, result) if t == d.token => {
                         d.busy = false;
                         match result {
                             Err(error) => d.error = Some(error),
@@ -457,7 +471,7 @@ impl Browser {
                                     self.plugins.saved = old;
                                 } else {
                                     self.plugins.dialog = None;
-                                    return self.use_plugin(plugin);
+                                    return self.use_plugin(&plugin);
                                 }
                             }
                         }

@@ -1,4 +1,6 @@
 use super::*;
+use crate::domain::RunToken;
+use crate::live::EditorEvent;
 use live::profiles::actions::{Action, Confirm, Running, Stage};
 use runpod_plugin_api::{Catalog, Kind, Profile};
 use std::{
@@ -42,7 +44,8 @@ fn synthetic_logs() -> VecDeque<String> {
     (0..500)
         .map(|index| {
             format!(
-                "[{index:04}] synthetic profile output: downloading model shard {} of 500; no script was executed",
+                "[{index:04}] synthetic profile output: downloading model shard {} of 500; no \
+                    script was executed",
                 index % 37
             )
         })
@@ -81,21 +84,21 @@ fn profiles_app_with_pods(language: Language, pods: Vec<runpod_cockpit::runpod::
     );
     let browser = &mut app.live.profiles;
     browser.kind = Kind::Llm;
-    browser.auto = false;
+    browser.options.auto = false;
     let group = browser.current_mut();
     group.selection.root = "/synthetic/profiles/layout/project".into();
     group.selection.id = Some(PROFILE.into());
     group.data = Some(synthetic_catalog());
     group.loading = None;
     group.failed = false;
-    browser.logs = synthetic_logs();
-    browser.log_action = Some(Action::Tunnel);
-    browser.log_profile = Some(PROFILE.into());
+    browser.log.lines = synthetic_logs();
+    browser.log.action = Some(Action::Tunnel);
+    browser.log.profile = Some(PROFILE.into());
     app
 }
 
 fn screen(app: &App, size: Size) -> iced_test::Simulator<'_, Msg> {
-    iced_test::Simulator::with_size(Default::default(), size, app.view())
+    iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
 }
 
 fn assert_on_screen<T: iced_test::selector::Bounded>(
@@ -209,7 +212,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
         for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app_with_pods(language, vec![studio_pod()]);
-            app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
+            app.live.profiles.health.report = Some(live::profiles::actions::ProfileStatus {
                 volume: live::profiles::actions::VolumeState::Ready,
                 pod: live::profiles::actions::PodState::RunningUnresponsive,
                 tunnel: live::profiles::actions::TunnelState::Missing,
@@ -240,7 +243,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Start),
                 "{case}: Start should wait for confirmation"
             );
@@ -259,7 +262,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.pending.is_none());
+            assert!(app.live.profiles.review.pending.is_none());
 
             // Stop (remove pod) also only opens confirmation.
             let message = click_capture(&mut app, size, labels.remove_pod, &case);
@@ -272,7 +275,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Stop),
                 "{case}: remove_pod should wait for confirmation"
             );
@@ -305,7 +308,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.pending.is_none());
+            assert!(app.live.profiles.review.pending.is_none());
 
             // Rename opens its form, but confirmation is not applied because
             // it would write project files and saved preferences.
@@ -318,7 +321,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Rename emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert_eq!(app.live.profiles.renaming.as_deref(), Some(PROFILE));
+            assert_eq!(app.live.profiles.rename.editing.as_deref(), Some(PROFILE));
             for label in [labels.profile_new_name, labels.apply, labels.cancel] {
                 assert_text_visible(&app, size, label, &case);
             }
@@ -331,7 +334,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Rename cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.renaming.is_none());
+            assert!(app.live.profiles.rename.editing.is_none());
 
             // A real check would contact Runpod, so only verify the
             // rendered control and its message.
@@ -344,11 +347,11 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
 
             // Synthetic running state with lots of logs; no script or cloud call.
             let browser = &mut app.live.profiles;
-            browser.logs = synthetic_logs();
-            browser.log_action = Some(Action::Start);
-            browser.log_profile = Some(PROFILE.into());
+            browser.log.lines = synthetic_logs();
+            browser.log.action = Some(Action::Start);
+            browser.log.profile = Some(PROFILE.into());
             browser.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Start,
                 kind: Kind::Llm,
@@ -389,7 +392,7 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
             let mut app = profiles_app(language);
             let labels = language.labels();
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,
@@ -399,7 +402,7 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
                 started: Instant::now(),
                 cancelling: false,
             });
-            assert!(app.live.profiles.status.is_none());
+            assert!(app.live.profiles.health.report.is_none());
 
             assert_text_visible(&app, size, labels.profile_status_checking, &case);
             let mut ui = screen(&app, size);
@@ -444,7 +447,7 @@ fn live_profiles_banner_selects_active_profile_during_quiet_status() {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app_with_pods(language, vec![archive.clone()]);
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,
@@ -474,14 +477,14 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app(language);
             let labels = language.labels();
-            app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
+            app.live.profiles.health.report = Some(live::profiles::actions::ProfileStatus {
                 volume: live::profiles::actions::VolumeState::Ready,
                 pod: live::profiles::actions::PodState::Ready,
                 tunnel: live::profiles::actions::TunnelState::Missing,
                 total: live::profiles::actions::TotalState::NotReady,
             });
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,
@@ -503,7 +506,7 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Tunnel),
                 "{case}: tunnel repair should open its confirmation"
             );
@@ -594,21 +597,28 @@ fn live_deploy_retry_controls_stay_visible_without_scrolling_at_minimum_size() {
         send(
             &mut app,
             [
-                Msg::Live(Live::Edit(Edit::Name("sample".into()))),
-                Msg::Live(Live::Edit(Edit::Image("test/image:latest".into()))),
+                Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name("sample".into())))),
+                Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Image(
+                    "test/image:latest".into(),
+                )))),
             ],
         );
         click(&mut app, labels.review_pod);
         click(&mut app, labels.create_now);
         send(
             &mut app,
-            [Msg::Live(Live::Deployed(Err(Failure::Refused {
-                capacity: true,
-                message: "HTTP 409 GPU_UNAVAILABLE".into(),
-            })))],
+            [Msg::Live(Live::Editor(EditorEvent::Deployed(Err(
+                Failure::Refused {
+                    capacity: true,
+                    message: "HTTP 409 GPU_UNAVAILABLE".into(),
+                },
+            ))))],
         );
         let template: runpod_cockpit::runpod::images::Template = serde_json::from_str(
-            r#"{"id":"test-template","name":"Test Template","image":"test/image:latest","disk":20,"official":true,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":1}}"#,
+            r#"{"id":"test-template","name":"Test Template","image":"test/image:latest","disk":20,
+                "official":true,"verified":true,"category":"NVIDIA","serverless":false,
+                "gpuCompatibility":{"incompatibleGpuTypeIds":[]},
+                "stats":{"deployersLast30Days":1}}"#,
         )
         .unwrap();
         let form = app.live.editor.as_mut().unwrap();

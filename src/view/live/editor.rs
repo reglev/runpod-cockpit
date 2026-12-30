@@ -6,7 +6,7 @@ use crate::view::{
 use crate::{
     App, Msg,
     design::{GOLD, GREEN, MUTED, RED},
-    live::{Draft, Edit, Event, Form, ImageEvent, retry},
+    live::{Draft, Edit, EditorEvent, Event, Form, ImageEvent, S3Event, retry},
 };
 use iced::{
     Alignment::Center,
@@ -17,10 +17,10 @@ use runpod_cockpit::runpod::{Snapshot, operations::Action};
 use std::time::Instant;
 
 fn edit(change: Edit) -> Msg {
-    Msg::Live(Event::Edit(change))
+    Msg::Live(Event::Editor(EditorEvent::Edit(change)))
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Mount {
     id: Option<String>,
     label: String,
@@ -206,7 +206,7 @@ impl App {
             return row![
                 text("1 / 2").color(MUTED),
                 text(hint).size(14).color(GOLD).width(Fill),
-                btn(title, Some(Msg::Live(Event::Review)))
+                btn(title, Some(Msg::Live(Event::Editor(EditorEvent::Review))))
                     .style(primary)
                     .padding([11, 20])
             ]
@@ -234,27 +234,29 @@ impl App {
             if needs_s3 {
                 None
             } else {
-                form.confirmed().map(|_| Msg::Live(Event::Confirm))
+                form.confirmed()
+                    .map(|_| Msg::Live(Event::Editor(EditorEvent::Confirm)))
             },
         )
         .style(if deletion { danger } else { primary })
         .padding([11, 20]);
         let mut actions = row![].align_y(Center).spacing(12);
         if form.editable() {
-            actions = actions
-                .push(text("2 / 2").color(MUTED))
-                .push(btn(labels.back, Some(Msg::Live(Event::Back))));
+            actions = actions.push(text("2 / 2").color(MUTED)).push(btn(
+                labels.back,
+                Some(Msg::Live(Event::Editor(EditorEvent::Back))),
+            ));
         }
         if form.retry_wait.is_some() {
             actions = actions.push(btn(
                 labels.end_retry,
-                Some(Msg::Live(Event::StopDeployRetry)),
+                Some(Msg::Live(Event::Editor(EditorEvent::StopDeployRetry))),
             ));
         }
         actions.push(gap()).push(submit).into()
     }
 
-    fn replacement_picker<'a>(&'a self) -> Ui<'a> {
+    fn replacement_picker(&self) -> Ui<'_> {
         let labels = self.language.labels();
         let colors = self.design.colors();
         let transfers = &self.live.transfers;
@@ -328,7 +330,9 @@ impl App {
                             .spacing(4),
                             btn(
                                 labels.select_offer,
-                                (!blocked).then_some(Msg::Live(Event::PickOffer(index)))
+                                (!blocked).then_some(Msg::Live(Event::Editor(
+                                    EditorEvent::PickOffer(index)
+                                )))
                             )
                             .style(primary)
                         ]
@@ -348,7 +352,10 @@ impl App {
                 row![
                     text(labels.other_gpu).size(21),
                     gap(),
-                    btn(labels.back, Some(Msg::Live(Event::ClosePicker)))
+                    btn(
+                        labels.back,
+                        Some(Msg::Live(Event::Editor(EditorEvent::ClosePicker)))
+                    )
                 ]
                 .align_y(Center)
                 .spacing(10),
@@ -602,8 +609,11 @@ impl App {
                         }
                         if plan.is_some() {
                             body = body.push(
-                                row![btn(labels.other_gpu, Some(Msg::Live(Event::Alternatives)))]
-                                    .align_y(Center),
+                                row![btn(
+                                    labels.other_gpu,
+                                    Some(Msg::Live(Event::Editor(EditorEvent::Alternatives)))
+                                )]
+                                .align_y(Center),
                             );
                         }
                         if let (Some(plan), Some(offer)) = (&plan, &form.replacement) {
@@ -649,8 +659,11 @@ impl App {
                                     .color(self.design.colors().accent),
                                 )
                                 .push(
-                                    row![btn(labels.back, Some(Msg::Live(Event::ClearOffer)))]
-                                        .align_y(Center),
+                                    row![btn(
+                                        labels.back,
+                                        Some(Msg::Live(Event::Editor(EditorEvent::ClearOffer)))
+                                    )]
+                                    .align_y(Center),
                                 );
                             if cross {
                                 if self.live.transfers.s3_unavailable {
@@ -664,11 +677,13 @@ impl App {
                                                 text_input("", &self.live.transfers.s3_input)
                                                     .secure(true)
                                                     .padding(9)
-                                                    .on_input(|v| Msg::Live(Event::S3Input(v)))
+                                                    .on_input(|v| Msg::Live(Event::S3(
+                                                        S3Event::Input(v)
+                                                    )))
                                                     .width(Fill),
                                                 btn(
                                                     labels.save_key,
-                                                    Some(Msg::Live(Event::SaveS3))
+                                                    Some(Msg::Live(Event::S3(S3Event::Save)))
                                                 )
                                             ]
                                             .spacing(8)
@@ -721,7 +736,7 @@ impl App {
             }
             Draft::NewVolume | Draft::EditVolume(_) => {
                 if let Draft::EditVolume(id) = &form.draft {
-                    body = body.push(text(id));
+                    body = body.push(text(id.as_str()));
                 }
                 body = body.push(text(format!("{} · {} GB", form.tier, form.size)));
                 if let Some(cost) = self

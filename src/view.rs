@@ -18,7 +18,7 @@ use iced::{
 type Ui<'a> = Element<'a, Msg>;
 
 impl App {
-    pub fn view(&self) -> Ui<'_> {
+    pub(crate) fn view(&self) -> Ui<'_> {
         match self.accounts.screen {
             Screen::Setup => {
                 if self.accounts.connecting {

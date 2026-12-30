@@ -20,7 +20,8 @@ fn manifest_with(
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "protocol = {protocol}\nid = \"{}\"\nname = \"{}\"\nfamily = \"{}\"\nexecutable = \"{}\"\ncapabilities = [{capabilities}]\n",
+        "protocol = {protocol}\nid = \"{}\"\nname = \"{}\"\nfamily = \"{}\"\nexecutable = \"{}\"\n\
+            capabilities = [{capabilities}]\n",
         escape(id),
         escape(name),
         escape(family),
@@ -124,14 +125,16 @@ fn manifest_rejects_other_protocol_versions() {
         )));
     }
     assert!(rejected(
-        "id = \"runpod.llm\"\nname = \"LLM Profile\"\nfamily = \"llm\"\nexecutable = \"bin/runpod-llm\"\ncapabilities = [\"profiles.list\"]\n"
+        "id = \"runpod.llm\"\nname = \"LLM Profile\"\nfamily = \"llm\"\nexecutable = \
+            \"bin/runpod-llm\"\ncapabilities = [\"profiles.list\"]\n"
     ));
 }
 
 #[test]
 fn manifest_rejects_missing_name() {
     assert!(rejected(
-        "protocol = 1\nid = \"acme.custom\"\nfamily = \"llm\"\nexecutable = \"bin/runpod-llm\"\ncapabilities = [\"profiles.list\"]\n"
+        "protocol = 1\nid = \"acme.custom\"\nfamily = \"llm\"\nexecutable = \"bin/runpod-llm\"\n\
+            capabilities = [\"profiles.list\"]\n"
     ));
 }
 
@@ -152,7 +155,8 @@ fn manifest_requires_profiles_list_capability() {
         )));
     }
     assert!(rejected(
-        "protocol = 1\nid = \"acme.custom\"\nname = \"Custom\"\nfamily = \"llm\"\nexecutable = \"bin/runpod-llm\"\n"
+        "protocol = 1\nid = \"acme.custom\"\nname = \"Custom\"\nfamily = \"llm\"\nexecutable = \
+            \"bin/runpod-llm\"\n"
     ));
 }
 
@@ -169,7 +173,8 @@ fn manifest_rejects_unknown_or_missing_family() {
         )));
     }
     assert!(rejected(
-        "protocol = 1\nid = \"acme.custom\"\nname = \"Custom\"\nexecutable = \"bin/runpod-llm\"\ncapabilities = [\"profiles.list\"]\n"
+        "protocol = 1\nid = \"acme.custom\"\nname = \"Custom\"\nexecutable = \"bin/runpod-llm\"\n\
+            capabilities = [\"profiles.list\"]\n"
     ));
 }
 

@@ -6,7 +6,7 @@ use runpod_cockpit::runpod::{Error, images::Template};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
-pub enum ImageEvent {
+pub(crate) enum ImageEvent {
     Browse,
     Search(String),
     Community(bool),
@@ -17,8 +17,8 @@ pub enum ImageEvent {
     Back,
 }
 
-#[derive(Default)]
-pub struct ImagePicker {
+#[derive(Debug, Default)]
+pub(crate) struct ImagePicker {
     pub open: bool,
     pub community: bool,
     pub query: String,
@@ -36,7 +36,7 @@ impl ImagePicker {
         }
     }
 
-    pub fn items(&self) -> &[Template] {
+    pub(crate) fn items(&self) -> &[Template] {
         let cache = if self.community {
             &self.popular
         } else {

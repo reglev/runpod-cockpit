@@ -9,7 +9,7 @@ use std::{
 
 /// Only known identity names cross the process boundary. OpenSSH reads the key.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Identity {
+pub(crate) enum Identity {
     Runpodctl,
     Legacy,
     OpenSsh,
@@ -54,7 +54,8 @@ impl fmt::Display for Identity {
     }
 }
 
-pub struct Identities {
+#[derive(Debug)]
+pub(crate) struct Identities {
     pub choices: Vec<Identity>,
     pub selected: Identity,
 }
@@ -113,7 +114,14 @@ pub(crate) fn run_console(user: &str, key: &str) {
         eprintln!("{}: {identity}", labels.ssh_identity);
         match identity.command(user).status() {
             Ok(status) => match status.code() {
-                Some(code) => eprintln!("\nSSH · {}: {code}", labels.exit_code),
+                Some(code) => {
+                    eprintln!("\nSSH · {}: {code}", labels.exit_code);
+                    // OpenSSH reports its own failures, such as a refused
+                    // key, with 255. Other codes come from the remote side.
+                    if code == 255 {
+                        eprintln!("{}", labels.ssh_failed_hint);
+                    }
+                }
                 None => eprintln!("\nSSH · {status}"),
             },
             Err(error) => eprintln!("SSH · {}: {error}", labels.ssh_launch_error),
@@ -135,7 +143,7 @@ pub(crate) fn run_console(user: &str, key: &str) {
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => (),
-            _ = async {
+            () = async {
                 let (done, enter) = tokio::sync::oneshot::channel();
                 eprintln!("{}", labels.close_console);
                 std::thread::spawn(move || {
@@ -148,29 +156,80 @@ pub(crate) fn run_console(user: &str, key: &str) {
     });
 }
 
+/// How long a freshly started terminal is watched for an immediate failure.
+#[cfg(target_os = "linux")]
+const START_GRACE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Whether a terminal survived its first moments.
+///
+/// A terminal that fails at once, for example for a missing font or display,
+/// is reported so that the next candidate gets a chance. One that exits with
+/// success has handed over to a running instance and counts as started.
+#[cfg(target_os = "linux")]
+fn started(child: &mut Child) -> bool {
+    let deadline = std::time::Instant::now() + START_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => return true,
+        }
+    }
+}
+
+/// Start the console in the first terminal that stays up. This blocks for up
+/// to [`START_GRACE`] per candidate and must not run on the interface thread.
 #[cfg(target_os = "linux")]
 fn launch(user: &str, key: &str) -> io::Result<Child> {
     let executable = std::env::current_exe()?;
-    for (terminal, separator) in [
-        ("xdg-terminal-exec", "--"),
-        ("x-terminal-emulator", "-e"),
-        ("konsole", "-e"),
-        ("gnome-terminal", "--"),
-        ("kitty", "--"),
-        ("alacritty", "-e"),
-        ("xterm", "-e"),
-    ] {
-        match Command::new(terminal)
-            .arg(separator)
+    let console = ["--ssh-console", user, key];
+    let linux = |terminal: &str, separator: &str| {
+        let mut command = Command::new(terminal);
+        command.arg(separator).arg(&executable).args(console);
+        command
+    };
+    // An explicitly configured terminal comes first.
+    let mut candidates = vec![linux("xdg-terminal-exec", "--")];
+    // Under WSL, Windows Terminal is reachable and more dependable than a
+    // Linux terminal drawn through WSLg.
+    if let Some(distro) = std::env::var_os("WSL_DISTRO_NAME").filter(|name| !name.is_empty()) {
+        let mut command = Command::new("wt.exe");
+        command
+            .arg("wsl.exe")
+            .arg("-d")
+            .arg(distro)
+            .arg("--")
             .arg(&executable)
-            .args(["--ssh-console", user, key])
-            .spawn()
-        {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            result => return result,
+            .args(console);
+        candidates.push(command);
+    }
+    candidates.extend(
+        [
+            ("x-terminal-emulator", "-e"),
+            ("konsole", "-e"),
+            ("gnome-terminal", "--"),
+            ("kitty", "--"),
+            ("alacritty", "-e"),
+            ("xterm", "-e"),
+        ]
+        .map(|(terminal, separator)| linux(terminal, separator)),
+    );
+    let mut failure = io::Error::from(io::ErrorKind::NotFound);
+    for mut command in candidates {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(mut child) => {
+                if started(&mut child) {
+                    return Ok(child);
+                }
+                failure = io::Error::other("the terminal exited as soon as it was started");
+            }
         }
     }
-    Err(io::ErrorKind::NotFound.into())
+    Err(failure)
 }
 
 #[cfg(target_os = "windows")]
@@ -221,5 +280,18 @@ mod tests {
             "ssh test@ssh.runpod.io"
         );
         assert!(Identity::from_name("../other").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_terminal_that_fails_at_once_is_not_counted_as_started() {
+        let mut crashed = Command::new("false").spawn().unwrap();
+        assert!(!started(&mut crashed));
+        let mut handed_over = Command::new("true").spawn().unwrap();
+        assert!(started(&mut handed_over));
+        let mut running = Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(started(&mut running));
+        running.kill().unwrap();
+        running.wait().unwrap();
     }
 }

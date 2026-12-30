@@ -35,7 +35,8 @@ cd runpod-cockpit-v*-x86_64-unknown-linux-gnu
 ```
 
 Saved accounts need an unlocked Secret Service (GNOME Keyring or KWallet);
-without one the Cockpit runs, but cannot store API keys.
+without one the Cockpit runs, but cannot store API keys. Under WSL the window
+opens through X11, because WSLg's Wayland compositor can crash on a click.
 
 ### macOS · Apple Silicon and Intel
 
@@ -93,6 +94,11 @@ Windows.
    **Pods** you see image layers, container uptime, host errors and, for CUDA
    conflicts, the required and available version. SSH and HTTPS are offered
    only once the container is actually running.
+
+If the Runpod API cannot be reached behind a company proxy that inspects TLS,
+or SSH answers `Permission denied (publickey)`, see
+[Troubleshooting](docs/HANDBOOK.md#troubleshooting) for the cause and the
+solution.
 
 ![GPU search with filters for cloud, count and VRAM and a price list sorted by availability](docs/images/gpus.png)
 
@@ -221,6 +227,7 @@ checks. Both can be bypassed deliberately with `--no-verify`.
 ## Learn more
 
 [Handbook and keyboard shortcuts](docs/HANDBOOK.md) ·
+[Troubleshooting](docs/HANDBOOK.md#troubleshooting) ·
 [Versioning rules](docs/RELEASES.md) ·
 [Python archive](https://github.com/reglev/runpod-cockpit/tree/archive/python-final)
 

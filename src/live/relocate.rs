@@ -1,7 +1,11 @@
 //! Explicit, user-confirmed migration to a selected GPU/site. Same-site keeps
 //! the existing volume. Cross-site creates a new volume, copies and verifies
 //! data via S3 before creating a replacement pod. Source resources are retained.
-use crate::{App, Msg, live::Event};
+use crate::{
+    App, Msg,
+    domain::{AccountId, PodId, PodStatus, VolumeId},
+    live::{Event, PodMigrationEvent, VolumeMigrationEvent},
+};
 use iced::Task;
 use runpod_cockpit::{
     runpod::{
@@ -21,28 +25,56 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct Relocate {
-    volumes: Vec<String>,
+pub(crate) struct Relocate {
+    volumes: Vec<VolumeId>,
     pub stage: Arc<Mutex<Stage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
     pub target: Arc<Mutex<Option<String>>>,
 }
 
+// The S3 progress counters are opaque to formatting.
+impl std::fmt::Debug for Relocate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relocate")
+            .field("volumes", &self.volumes)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
-pub enum Stage {
+pub(crate) enum Stage {
     Preparing,
     CreatingVolumes,
     Copying(String),
     CreatingPod,
     Local(Phase),
-    Done { pod: String },
+    Done { pod: PodId },
     Failed { reason: String },
     Cancelled,
 }
 
+// `Phase` is opaque to formatting.
+impl std::fmt::Debug for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preparing => f.write_str("Preparing"),
+            Self::CreatingVolumes => f.write_str("CreatingVolumes"),
+            Self::Copying(name) => f.debug_tuple("Copying").field(name).finish(),
+            Self::CreatingPod => f.write_str("CreatingPod"),
+            Self::Local(_) => f.write_str("Local(..)"),
+            Self::Done { pod } => f.debug_struct("Done").field("pod", pod).finish(),
+            Self::Failed { reason } => f.debug_struct("Failed").field("reason", reason).finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OfferBlock {
+pub(crate) enum OfferBlock {
     Incompatible,
     NoStock,
     LocationRequired,
@@ -50,13 +82,13 @@ pub enum OfferBlock {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RankedOffer {
+pub(crate) struct RankedOffer {
     pub index: usize,
     pub block: Option<OfferBlock>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeBlocker {
+pub(crate) enum VolumeBlocker {
     Attached,
     PodsUnknown,
     SourceS3Unsupported,
@@ -64,7 +96,7 @@ pub enum VolumeBlocker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetBlocker {
+pub(crate) enum TargetBlocker {
     CenterUnavailable,
     SameLocation,
     S3Unsupported,
@@ -72,16 +104,54 @@ pub enum TargetBlocker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum VolumeFailure {
+pub(crate) enum VolumeFailure {
     Conflict,
     Api(Error),
     Transfer(TransferError),
     Cancelled,
 }
 
-#[derive(Clone)]
-pub struct PodMigration {
-    pub pod_id: String,
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for VolumeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => f.write_str("the reviewed volume or target changed"),
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Transfer(error) => write!(f, "transfer failed: {error}"),
+            Self::Cancelled => f.write_str("the volume migration was cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for VolumeFailure {}
+
+/// Result of a finished pod relocation. The new volumes are listed so the
+/// user can find them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Relocated {
+    pub pod: PodId,
+    pub volumes: Vec<VolumeId>,
+}
+
+/// A relocation that stopped early. Volumes created before the failure are
+/// retained and listed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RelocationFailure {
+    pub reason: String,
+    pub volumes: Vec<VolumeId>,
+}
+
+/// A volume migration that stopped early. A target volume that was already
+/// created is retained and named.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VolumeMigrationFailure {
+    pub reason: VolumeFailure,
+    pub target: Option<VolumeId>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PodMigration {
+    pub pod_id: PodId,
     pub stage: PodStage,
     pub fresh: Option<Arc<Snapshot>>,
     pub plan: Option<Plan>,
@@ -92,7 +162,7 @@ pub struct PodMigration {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PodStage {
+pub(crate) enum PodStage {
     Loading,
     StopFirst { can_stop: bool },
     Unavailable,
@@ -102,7 +172,7 @@ pub enum PodStage {
 }
 
 impl PodMigration {
-    pub fn loading(pod_id: String) -> Self {
+    pub(crate) fn loading(pod_id: PodId) -> Self {
         Self {
             pod_id,
             stage: PodStage::Loading,
@@ -116,9 +186,9 @@ impl PodMigration {
     }
 }
 
-#[derive(Clone)]
-pub struct VolumeMigration {
-    pub volume_id: String,
+#[derive(Debug, Clone)]
+pub(crate) struct VolumeMigration {
+    pub volume_id: VolumeId,
     pub stage: VolumeDialogStage,
     pub fresh: Option<Arc<Snapshot>>,
     pub centers: Option<Arc<Vec<Center>>>,
@@ -127,14 +197,14 @@ pub struct VolumeMigration {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeDialogStage {
+pub(crate) enum VolumeDialogStage {
     Loading,
     Ready,
     Failed,
 }
 
 impl VolumeMigration {
-    pub fn loading(volume_id: String) -> Self {
+    pub(crate) fn loading(volume_id: VolumeId) -> Self {
         Self {
             volume_id,
             stage: VolumeDialogStage::Loading,
@@ -147,60 +217,89 @@ impl VolumeMigration {
 }
 
 #[derive(Clone)]
-pub struct VolumeTransfer {
+pub(crate) struct VolumeTransfer {
     pub stage: Arc<Mutex<VolumeStage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
     pub target: Arc<Mutex<Option<String>>>,
 }
 
+// The S3 progress counters are opaque to formatting.
+impl std::fmt::Debug for VolumeTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolumeTransfer")
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub enum VolumeStage {
+pub(crate) enum VolumeStage {
     Preparing,
     Creating,
     Copying,
-    Done { target: String },
+    Done { target: VolumeId },
     Failed { reason: VolumeFailure },
     Cancelled,
 }
 
 #[derive(Default)]
-pub struct Transfers {
-    pub active: BTreeMap<String, Relocate>,
-    pub volume_active: BTreeMap<String, VolumeTransfer>,
+pub(crate) struct Transfers {
+    pub active: BTreeMap<PodId, Relocate>,
+    pub volume_active: BTreeMap<VolumeId, VolumeTransfer>,
     pub pod_migration: Option<PodMigration>,
     pub volume_migration: Option<VolumeMigration>,
     pub s3_secret: Option<runpod_cockpit::vault::Secret>,
     pub s3_unavailable: bool,
     pub alternatives: Option<Arc<Vec<Offer>>>,
     pub picking: bool,
+    /// The S3 key while it is being typed. Never formatted.
     pub s3_input: String,
     pub save_error: bool,
 }
 
+// `s3_input` holds a key in clear until it is saved, so it is left out.
+impl std::fmt::Debug for Transfers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transfers")
+            .field("active", &self.active)
+            .field("volume_active", &self.volume_active)
+            .field("pod_migration", &self.pod_migration)
+            .field("volume_migration", &self.volume_migration)
+            .field("s3_secret", &self.s3_secret)
+            .field("s3_unavailable", &self.s3_unavailable)
+            .field("alternatives", &self.alternatives)
+            .field("picking", &self.picking)
+            .field("save_error", &self.save_error)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Transfers {
-    pub fn busy(&self, id: &str) -> bool {
+    pub(crate) fn busy(&self, id: &str) -> bool {
         self.active.contains_key(id)
             || self
                 .active
                 .values()
                 .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
     }
-    pub fn volume_busy(&self, id: &str) -> bool {
+    pub(crate) fn volume_busy(&self, id: &str) -> bool {
         self.active
             .values()
-            .any(|t| t.volumes.iter().any(|v| v == id))
+            .any(|t| t.volumes.iter().any(|v| v.as_str() == id))
             || self.volume_active.contains_key(id)
             || self
                 .volume_active
                 .values()
                 .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
     }
-    pub fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         !self.active.is_empty() || !self.volume_active.is_empty()
     }
 
-    pub fn cancel_all(&self) {
+    pub(crate) fn cancel_all(&self) {
         for transfer in self.active.values() {
             transfer.cancel.store(true, Ordering::Relaxed);
         }
@@ -231,7 +330,7 @@ fn offer_category(plan: &Plan, offer: &Offer) -> u8 {
 }
 
 /// Why an offer cannot be used for a migration, independent of stock ranking.
-pub fn offer_block(plan: &Plan, offer: &Offer) -> Option<OfferBlock> {
+pub(crate) fn offer_block(plan: &Plan, offer: &Offer) -> Option<OfferBlock> {
     if offer.cloud != plan.cloud
         || offer.count != plan.gpu.count
         || !offer.hourly.is_finite()
@@ -266,7 +365,7 @@ fn block_rank(block: Option<OfferBlock>) -> u8 {
 /// Rank available, compatible offers first. Same site and same GPU are preferred
 /// to avoid copying data and changing hardware; stock and price break ties.
 /// Unavailable offers stay in the list with their blocking reason.
-pub fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
+pub(crate) fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
     let mut ranked = offers
         .iter()
         .enumerate()
@@ -293,13 +392,16 @@ pub fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
 }
 
 /// Constraints on the source volume that prevent an independent migration.
-pub fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocker> {
+pub(crate) fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocker> {
     let mut blockers = Vec::new();
     match &snapshot.pods {
         Ok(pods) => {
             if pods.iter().any(|pod| {
                 pod.uses_volume(&volume.id)
-                    && !matches!(pod.status.as_str(), "EXITED" | "TERMINATED")
+                    && !matches!(
+                        PodStatus::of(pod),
+                        PodStatus::Exited | PodStatus::Terminated
+                    )
             }) {
                 blockers.push(VolumeBlocker::Attached);
             }
@@ -316,7 +418,11 @@ pub fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocke
 }
 
 /// Constraints on a destination datacenter for an independent volume copy.
-pub fn target_blockers(volume: &Volume, centers: &[Center], target: &str) -> Vec<TargetBlocker> {
+pub(crate) fn target_blockers(
+    volume: &Volume,
+    centers: &[Center],
+    target: &str,
+) -> Vec<TargetBlocker> {
     let mut blockers = Vec::new();
     if target == volume.location {
         blockers.push(TargetBlocker::SameLocation);
@@ -341,7 +447,7 @@ pub fn target_blockers(volume: &Volume, centers: &[Center], target: &str) -> Vec
 impl App {
     pub(crate) fn begin_relocate(
         &mut self,
-        pod_id: String,
+        pod_id: PodId,
         plan: Plan,
         offer: Offer,
         copy_disk: bool,
@@ -351,15 +457,15 @@ impl App {
             return Task::none();
         };
         let client = session.client.clone();
-        let account_id = session.account.id.clone();
+        let account_id = AccountId::from(&session.account.id);
         let secret = self.live.transfers.s3_secret.clone();
-        if self.live.transfers.busy(&pod_id)
+        if self.live.transfers.busy(pod_id.as_str())
             || self
                 .live
                 .starts
                 .jobs
                 .get(&pod_id)
-                .is_some_and(|j| j.active())
+                .is_some_and(super::starts::Job::active)
             || plan
                 .mounts
                 .iter()
@@ -373,14 +479,18 @@ impl App {
             self.live.notice = Some(crate::live::Notice::MissingS3);
             return Task::none();
         }
-        let progress: SharedProgress = Default::default();
+        let progress = SharedProgress::default();
         let stage = Arc::new(Mutex::new(Stage::Preparing));
         let cancel = Arc::new(AtomicBool::new(false));
         let target = Arc::new(Mutex::new(None));
         self.live.transfers.active.insert(
             pod_id.clone(),
             Relocate {
-                volumes: plan.mounts.iter().map(|m| m.volume_id.clone()).collect(),
+                volumes: plan
+                    .mounts
+                    .iter()
+                    .map(|m| VolumeId::from(&m.volume_id))
+                    .collect(),
                 stage: stage.clone(),
                 progress: progress.clone(),
                 cancel: cancel.clone(),
@@ -401,19 +511,30 @@ impl App {
         };
         Task::perform(
             async move {
-                let result = relocate(&client, &snapshot, &plan, &offer, context).await;
+                // The worker reports API strings. They become typed here.
+                let ids = |volumes: Vec<String>| volumes.into_iter().map(VolumeId::from).collect();
+                let result = relocate(&client, &snapshot, &plan, &offer, context)
+                    .await
+                    .map(|(pod, volumes)| Relocated {
+                        pod: PodId::from(pod),
+                        volumes: ids(volumes),
+                    })
+                    .map_err(|(reason, volumes)| RelocationFailure {
+                        reason,
+                        volumes: ids(volumes),
+                    });
                 if let Ok(mut state) = stage.lock() {
-                    match &result {
-                        Ok((pod, _)) => *state = Stage::Done { pod: pod.clone() },
-                        Err((reason, _)) if reason == "Cancelled" => *state = Stage::Cancelled,
-                        Err((reason, _)) => {
-                            *state = Stage::Failed {
-                                reason: reason.clone(),
-                            }
-                        }
-                    }
+                    *state = match &result {
+                        Ok(done) => Stage::Done {
+                            pod: done.pod.clone(),
+                        },
+                        Err(failure) if failure.reason == CANCELLED => Stage::Cancelled,
+                        Err(failure) => Stage::Failed {
+                            reason: failure.reason.clone(),
+                        },
+                    };
                 }
-                Event::RelocateFinished(pod_id, cancel, result)
+                Event::PodMigration(PodMigrationEvent::Finished(pod_id, cancel, result))
             },
             Msg::Live,
         )
@@ -421,7 +542,7 @@ impl App {
 
     pub(crate) fn begin_volume_migration(
         &mut self,
-        volume_id: String,
+        volume_id: VolumeId,
         target_center: String,
         reviewed_volume: Volume,
         reviewed_price: Option<f64>,
@@ -430,12 +551,12 @@ impl App {
             return Task::none();
         };
         let client = session.client.clone();
-        let account_id = session.account.id.clone();
+        let account_id = AccountId::from(&session.account.id);
         let Some(secret) = self.live.transfers.s3_secret.clone() else {
             self.live.notice = Some(crate::live::Notice::MissingS3);
             return Task::none();
         };
-        if self.live.transfers.volume_busy(&volume_id)
+        if self.live.transfers.volume_busy(volume_id.as_str())
             || self.live.profiles.mutating()
             || session
                 .snapshot
@@ -443,15 +564,20 @@ impl App {
                 .and_then(|s| s.pods.as_ref().ok())
                 .is_some_and(|pods| {
                     pods.iter().any(|p| {
-                        p.uses_volume(&volume_id)
-                            && self.live.starts.jobs.get(&p.id).is_some_and(|j| j.active())
+                        p.uses_volume(volume_id.as_str())
+                            && self
+                                .live
+                                .starts
+                                .jobs
+                                .get(p.id.as_str())
+                                .is_some_and(super::starts::Job::active)
                     })
                 })
         {
             self.live.notice = Some(crate::live::Notice::Failure(Error::Conflict));
             return Task::none();
         }
-        let progress: SharedProgress = Default::default();
+        let progress = SharedProgress::default();
         let stage = Arc::new(Mutex::new(VolumeStage::Preparing));
         let cancel = Arc::new(AtomicBool::new(false));
         let target = Arc::new(Mutex::new(None));
@@ -479,19 +605,28 @@ impl App {
         };
         Task::perform(
             async move {
-                let result = migrate_volume(&client, &volume_id, &target_center, context).await;
+                // The worker reports API strings. They become typed here.
+                let result = migrate_volume(&client, volume_id.as_str(), &target_center, context)
+                    .await
+                    .map(VolumeId::from)
+                    .map_err(|(reason, target)| VolumeMigrationFailure {
+                        reason,
+                        target: target.map(VolumeId::from),
+                    });
                 if let Ok(mut state) = stage.lock() {
-                    match &result {
-                        Ok(target) => {
-                            *state = VolumeStage::Done {
-                                target: target.clone(),
-                            }
+                    *state = match &result {
+                        Ok(target) => VolumeStage::Done {
+                            target: target.clone(),
+                        },
+                        Err(failure) if failure.reason == VolumeFailure::Cancelled => {
+                            VolumeStage::Cancelled
                         }
-                        Err((VolumeFailure::Cancelled, _)) => *state = VolumeStage::Cancelled,
-                        Err((reason, _)) => *state = VolumeStage::Failed { reason: *reason },
-                    }
+                        Err(failure) => VolumeStage::Failed {
+                            reason: failure.reason,
+                        },
+                    };
                 }
-                Event::VolumeMigrationFinished(volume_id, cancel, result)
+                Event::VolumeMigration(VolumeMigrationEvent::Finished(volume_id, cancel, result))
             },
             Msg::Live,
         )
@@ -499,7 +634,7 @@ impl App {
 }
 
 struct VolumeContext {
-    account_id: String,
+    account_id: AccountId,
     secret: runpod_cockpit::vault::Secret,
     target: Arc<Mutex<Option<String>>>,
     progress: SharedProgress,
@@ -507,6 +642,19 @@ struct VolumeContext {
     cancel: Arc<AtomicBool>,
     reviewed_volume: Volume,
     reviewed_price: Option<f64>,
+}
+
+impl std::fmt::Debug for VolumeContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolumeContext")
+            .field("account_id", &self.account_id)
+            .field("target", &self.target)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("reviewed_volume", &self.reviewed_volume)
+            .field("reviewed_price", &self.reviewed_price)
+            .finish_non_exhaustive()
+    }
 }
 
 async fn migrate_volume(
@@ -577,7 +725,7 @@ async fn migrate_volume(
     if let Ok(mut state) = stage.lock() {
         *state = VolumeStage::Creating;
     }
-    s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+    s3::check_volume_access(&source.location, &source.id, account_id.as_str(), &secret)
         .await
         .map_err(|error| (VolumeFailure::Transfer(error), None))?;
     if cancel.load(Ordering::Relaxed) {
@@ -601,7 +749,7 @@ async fn migrate_volume(
     }
     let (progress_ref, cancel_ref) = (progress.clone(), cancel.clone());
     match s3::copy_volume(
-        account_id,
+        account_id.into(),
         secret,
         (source.location.clone(), source.id.clone()),
         (target_center.to_owned(), new_id.clone()),
@@ -616,14 +764,29 @@ async fn migrate_volume(
     }
 }
 
+/// Failure reason the relocation worker reports after a user cancellation.
+const CANCELLED: &str = "Cancelled";
+
 struct Context {
-    account_id: String,
+    account_id: AccountId,
     secret: Option<runpod_cockpit::vault::Secret>,
     copy_disk: bool,
     target: Arc<Mutex<Option<String>>>,
     progress: SharedProgress,
     stage: Arc<Mutex<Stage>>,
     cancel: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("account_id", &self.account_id)
+            .field("copy_disk", &self.copy_disk)
+            .field("target", &self.target)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .finish_non_exhaustive()
+    }
 }
 
 async fn relocate(
@@ -699,7 +862,7 @@ async fn relocate(
         }
         for (index, source_id) in sources.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             let source = volumes
                 .iter()
@@ -714,11 +877,11 @@ async fn relocate(
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::CreatingVolumes;
             }
-            s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+            s3::check_volume_access(&source.location, &source.id, account_id.as_str(), &secret)
                 .await
                 .map_err(|e| (format!("{e:?}"), new_volumes.clone()))?;
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             let change = Change::CreateVolume {
                 name: format!("{}-migrated-{}", source.name, index + 1),
@@ -735,7 +898,7 @@ async fn relocate(
             };
             new_volumes.push(new_id.clone());
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             mapping.insert(source_id.clone(), new_id.clone());
             if let Ok(mut state) = stage.lock() {
@@ -743,7 +906,7 @@ async fn relocate(
             }
             let (progress_ref, cancel_ref) = (progress.clone(), cancel.clone());
             s3::copy_volume(
-                account_id.clone(),
+                account_id.clone().into(),
                 secret.clone(),
                 (source.location.clone(), source.id.clone()),
                 (offer.location.id.clone(), new_id.clone()),
@@ -760,7 +923,7 @@ async fn relocate(
         }
     }
     if cancel.load(Ordering::Relaxed) {
-        return Err(("Cancelled".to_owned(), new_volumes));
+        return Err((CANCELLED.to_owned(), new_volumes));
     }
     if let Ok(mut state) = stage.lock() {
         *state = Stage::CreatingPod;
@@ -773,7 +936,7 @@ async fn relocate(
         Outcome::Created(pod) => {
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::Done {
-                    pod: pod.id.clone(),
+                    pod: PodId::from(&pod.id),
                 };
             }
             Ok((pod.id, new_volumes))
@@ -794,6 +957,22 @@ mod tests {
         Pod, Volume,
         catalog::{Cloud, Location},
     };
+
+    #[test]
+    fn debug_output_never_contains_an_s3_key() {
+        let transfers = Transfers {
+            s3_input: "s3_typed_canary".into(),
+            s3_secret: Some(runpod_cockpit::vault::Secret::new("s3_saved_canary".into())),
+            ..Transfers::default()
+        };
+        let typing = Msg::Live(Event::S3(crate::live::S3Event::Input(
+            "s3_event_canary".into(),
+        )));
+        let output = format!("{transfers:?} {typing:?}");
+        assert!(output.contains("Transfers"));
+        assert!(output.contains("Input"));
+        assert!(!output.contains("canary"), "{output}");
+    }
 
     fn pod() -> Pod {
         serde_json::from_value(serde_json::json!({

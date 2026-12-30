@@ -3,6 +3,7 @@
 mod accounts;
 mod demo;
 mod design;
+mod domain;
 mod i18n;
 mod live;
 mod settings;
@@ -24,7 +25,26 @@ fn logo() -> image::RgbaImage {
         .expect("embedded PNG")
         .into_rgba8()
 }
+/// Under WSL, open the window through X11 instead of Wayland.
+///
+/// WSLg's Wayland compositor has been seen to crash on the first pointer
+/// click (WSLg 1.0.71), which closes the connection and ends the Cockpit.
+/// Its X server is not affected. Without an X display nothing changes.
+#[cfg(target_os = "linux")]
+fn prefer_x11_under_wsl() {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if (set("WSL_DISTRO_NAME") || set("WSL_INTEROP")) && set("DISPLAY") {
+        // SAFETY: called first in `main`, before any other thread exists.
+        unsafe {
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var("WAYLAND_SOCKET");
+        }
+    }
+}
+
 fn main() -> iced::Result {
+    #[cfg(target_os = "linux")]
+    prefer_x11_under_wsl();
     if runpod_workflows::tunnel_helper() {
         return Ok(());
     }
@@ -40,7 +60,8 @@ fn main() -> iced::Result {
         println!("Runpod Cockpit {VERSION}");
         if matches!(option, Some("--help" | "-h")) {
             println!(
-                "Usage: runpod-cockpit [--demo | --version | --help]\n  --demo  Open the offline demo without connecting to Runpod"
+                "Usage: runpod-cockpit [--demo | --version | --help]\n  --demo  Open the offline \
+                    demo without connecting to Runpod"
             );
         }
         return Ok(());
@@ -84,6 +105,8 @@ enum Msg {
     Language(Language),
     Tick(Instant),
 }
+
+#[derive(Debug)]
 struct App {
     live: live::Dashboard,
     // Main window and data source
@@ -103,7 +126,7 @@ impl App {
             accounts::Accounts::demo(),
             demo::dashboard(),
             false,
-            Language::German,
+            Language::English,
             Design::Aurora,
         )
     }

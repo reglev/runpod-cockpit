@@ -224,7 +224,10 @@ precedence over keyboard shortcuts.
   with a registered public key. Login uses a local SSH key, not the Runpod
   API key. The displayed return code comes from the SSH client; even with
   code 0, the proxy may report that the container is not running. After the
-  connection ends, **Enter** or **Ctrl+C** closes the console. Under
+  connection ends, **Enter** or **Ctrl+C** closes the console. On Linux the
+  first terminal that stays open is used; under WSL this is Windows Terminal
+  when it is installed. If none can be started, a notice suggests copying
+  the command. Under
   **Pods → SSH key**, `~/.runpod/ssh/runpodctl-ssh-key` and the older
   `~/.runpod/ssh/RunPod-Key-Go` are available for selection, if present.
   **OpenSSH** uses the normal SSH configuration including the agent. The
@@ -255,10 +258,87 @@ only the in-memory sample state and finish synchronously. **Disconnect**
 returns to the account selection; **Open demo** starts a fresh dashboard.
 
 In the top right, theme and language (**English**, **Deutsch**, **Español**)
-can be selected independently; demo defaults to German and does not save
+can be selected independently. Until a language is chosen the interface is
+English; the demo always starts in English and does not save
 preferences. In demo mode, no projects or shell scripts are read, no dialogs
 open the local filesystem, and no Runpod, vault, browser, SSH or other network
 services are called. Tests: `cargo test --locked`.
+
+## Troubleshooting
+
+### "Could not reach the Runpod API" although the network works
+
+**Cause.** A proxy that inspects TLS traffic (for example Zscaler in a company
+network) replaces the certificate of `api.runpod.io` with its own. Cockpit
+checks certificates against root certificates built into the program and does
+not use the certificate store of the operating system, so it rejects the
+replaced certificate. Browsers and `curl` trust the proxy through the system
+store and keep working. Cockpit reports every connection failure with the same
+message, so the rejected certificate is not named.
+
+The error can come and go. If the proxy inspects only IPv4 or only IPv6, it
+depends on which of the two a connection happens to use.
+
+**Check.** Ask who issued the certificate that arrives on your machine, once
+per address family:
+
+```bash
+for family in 4 6; do
+  openssl s_client -$family -connect api.runpod.io:443 -servername api.runpod.io \
+    </dev/null 2>/dev/null | openssl x509 -noout -issuer
+done
+```
+
+A public certificate authority is fine. The name of a security product means
+that the connection is inspected.
+
+**Solution.** Use a network without TLS inspection, or ask your network
+administrators to exempt `api.runpod.io`. Cockpit has no setting for this.
+Trusting the system certificate store is noted as a change for the SDK
+`runpod-rs`.
+
+### SSH console: "Permission denied (publickey)"
+
+The terminal opens, SSH refuses the login and the console shows exit code 255.
+
+**Cause.** SSH offered a key that is not registered with your Runpod account.
+The login uses a local SSH key, never the Runpod API key.
+
+Which key is offered depends on the **SSH identity** chosen under **Pods**:
+
+- `runpodctl-ssh-key` and `RunPod-Key-Go` are the keys in `~/.runpod/ssh/`.
+  They appear only if the files exist.
+- **OpenSSH** uses your normal SSH setup: the keys with default names such as
+  `~/.ssh/id_ed25519`, an SSH agent, or what `~/.ssh/config` says for
+  `ssh.runpod.io`. A key with another file name is not offered by itself.
+
+**Check.** Compare the fingerprint of your public key with the keys listed in
+the Runpod console under **Settings → SSH Public Keys**:
+
+```bash
+ssh-keygen -lf ~/.ssh/id_ed25519.pub
+```
+
+**Solution.** Either add that public key in the Runpod console, or tell
+OpenSSH which registered key to use for Runpod in `~/.ssh/config`:
+
+```
+Host ssh.runpod.io
+    IdentityFile ~/.ssh/my_runpod_key
+    IdentitiesOnly yes
+```
+
+### Running under WSL
+
+- **Keys.** WSL has its own home directory. SSH keys and saved accounts of
+  the Windows user are not visible there. Copy the SSH key you need to
+  `~/.ssh/` inside WSL.
+- **Accounts.** Without an unlocked Secret Service, Cockpit cannot store API
+  keys. Use **Session only**, or put the key into the `runpodctl`
+  configuration `~/.runpod/config.toml` as `apikey = "…"`; Cockpit reads this
+  file but never writes it.
+- **Window and terminal.** The window opens through X11, and the SSH console
+  opens in Windows Terminal when it is installed.
 
 ## Shared Rust crates and native CLIs
 
@@ -313,7 +393,8 @@ first. The order in the code matches the window from top to bottom.
 | --- | --- |
 | Window size, initial values and messages (`Msg`) | [main.rs](../src/main.rs) |
 | Account setup and live overview | [view/accounts.rs](../src/view/accounts.rs), [view/live.rs](../src/view/live.rs) |
-| GPU search, live forms and SSH | [live.rs](../src/live.rs), [live/](../src/live/), [view/live/](../src/view/live/) |
+| GPU search, live forms and SSH | [live.rs](../src/live.rs) routes each event to its area in [live/](../src/live/): [catalog](../src/live/catalog.rs), [editing](../src/live/editing.rs), [access](../src/live/access.rs), [pod migration](../src/live/pod_migration.rs), [volume migration](../src/live/volume_migration.rs), [S3 key](../src/live/s3_key.rs). Views are in [view/live/](../src/view/live/) |
+| Typed IDs, run tokens and pod states | [domain.rs](../src/domain.rs) |
 | Catalog queries and REST changes | `runpod-rs`: `crates/core/src/runpod/catalog.rs`, `crates/core/src/runpod/operations.rs` |
 | Sessions and account switching | [accounts.rs](../src/accounts.rs) |
 | UI-independent services for vault, REST v2 and S3 | `runpod-rs`: `crates/core/src/{vault,runpod,s3}.rs` |
@@ -327,7 +408,7 @@ first. The order in the code matches the window from top to bottom.
 | Themes, icons and [aurora animation](../src/design/aurora.rs) | [design.rs](../src/design.rs) |
 | Reaction to clicks, inputs and timers | [update.rs](../src/update.rs) |
 | Language selection and texts | [i18n.rs](../src/i18n.rs), [English](../src/i18n/en.rs), [Deutsch](../src/i18n/de.rs), [Español](../src/i18n/es.rs) |
-| Saving theme and language | [settings.rs](../src/settings.rs) |
+| Saving theme, language and other preferences | [settings.rs](../src/settings.rs) |
 | Events and translatable log output | [log.rs](../src/log.rs) |
 | Sample data, profile assignment and rules for actions | [demo.rs](../src/demo.rs) |
 | Tests of the user flows | [tests.rs](../src/tests.rs) |
@@ -344,4 +425,5 @@ prompt.
 
 **Before a commit:** run `cargo fmt --check`,
 `cargo clippy --locked --all-targets -- -D warnings`
-and `cargo test --locked`.
+and `cargo test --locked`. The lint policy is the `[lints]` table in
+[Cargo.toml](../Cargo.toml).

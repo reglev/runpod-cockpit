@@ -1,5 +1,6 @@
 use super::*;
 use accounts::{Event, Screen};
+use live::{CatalogEvent, EditorEvent, PodMigrationEvent, VolumeMigrationEvent};
 mod profile_layout;
 mod screenshots;
 use runpod_cockpit::{
@@ -35,7 +36,12 @@ fn demo_bypasses_automatic_connection_and_renders_the_live_dashboard() {
     assert_eq!(app.accounts.screen, Screen::Dashboard);
     assert!(app.is_demo());
     assert!(!app.boot_pending);
-    assert!(app.accounts.session.as_ref().is_some_and(|s| s.is_demo()));
+    assert!(
+        app.accounts
+            .session
+            .as_ref()
+            .is_some_and(super::accounts::Session::is_demo)
+    );
     let boot = app.update(Msg::Boot);
     assert_eq!(boot.units(), 0);
     assert_eq!(app.accounts.screen, Screen::Dashboard);
@@ -120,8 +126,11 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
 }
 
 fn click(app: &mut App, label: &'static str) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(860., 640.),
+        app.view(),
+    );
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(!messages.is_empty(), "No action for {label}");
@@ -129,8 +138,11 @@ fn click(app: &mut App, label: &'static str) {
 }
 
 fn click_offline(app: &mut App, label: &'static str) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(860., 640.),
+        app.view(),
+    );
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(!messages.is_empty(), "No action for {label}");
@@ -193,13 +205,15 @@ fn demo_dashboard_tabs_and_synthetic_actions_stay_offline() {
     send_offline(
         &mut app,
         [
-            Msg::Live(Live::Open(Draft::Deploy(0))),
-            Msg::Live(Live::Edit(live::Edit::Name("demo-new".into()))),
-            Msg::Live(Live::Edit(live::Edit::Image(
+            Msg::Live(Live::Editor(EditorEvent::Open(Draft::Deploy(0)))),
+            Msg::Live(Live::Editor(EditorEvent::Edit(live::Edit::Name(
+                "demo-new".into(),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Edit(live::Edit::Image(
                 "runpod/comfyui:latest".into(),
-            ))),
-            Msg::Live(Live::Review),
-            Msg::Live(Live::Confirm),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Review)),
+            Msg::Live(Live::Editor(EditorEvent::Confirm)),
         ],
     );
     let snapshot = app
@@ -225,11 +239,11 @@ fn demo_dashboard_tabs_and_synthetic_actions_stay_offline() {
         &mut app,
         [
             Msg::Live(Live::Tab(Tab::Pods)),
-            Msg::Live(Live::Open(Draft::Pod(
+            Msg::Live(Live::Editor(EditorEvent::Open(Draft::Pod(
                 "studio01".into(),
                 runpod_cockpit::runpod::operations::Action::Stop,
-            ))),
-            Msg::Live(Live::Confirm),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Confirm)),
         ],
     );
     let snapshot = app
@@ -267,7 +281,7 @@ fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
         Some("inference")
     );
     click_offline(&mut app, labels.profile_check);
-    assert!(app.live.profiles.status.is_some());
+    assert!(app.live.profiles.health.report.is_some());
 
     send_offline(
         &mut app,
@@ -277,17 +291,20 @@ fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
     );
     click_offline(&mut app, labels.profile_check);
     assert_eq!(
-        app.live.profiles.status.unwrap().pod,
+        app.live.profiles.health.report.unwrap().pod,
         live::profiles::actions::PodState::Stopped
     );
     click_offline(&mut app, labels.start);
-    assert_eq!(app.live.profiles.pending, Some(Confirm::Start));
+    assert_eq!(app.live.profiles.review.pending, Some(Confirm::Start));
     click_offline(&mut app, labels.confirm);
-    assert!(app.live.profiles.pending.is_none());
+    assert!(app.live.profiles.review.pending.is_none());
     assert!(app.live.profiles.running.is_none());
     assert!(matches!(
         app.live.profiles.outcome,
-        Some((live::profiles::actions::Action::Start, Ok(())))
+        Some(live::profiles::Finished {
+            action: live::profiles::actions::Action::Start,
+            result: Ok(()),
+        })
     ));
     let snapshot = app
         .accounts
@@ -315,7 +332,7 @@ fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
             Msg::Live(Live::Profiles(Profile::RenameConfirm)),
         ],
     );
-    assert_eq!(app.live.profiles.renamed.as_deref(), Some("training2"));
+    assert_eq!(app.live.profiles.rename.done.as_deref(), Some("training2"));
     assert!(
         app.live
             .profiles
@@ -333,12 +350,12 @@ fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
         &mut app,
         [
             Msg::Live(Live::Tab(Tab::Pods)),
-            Msg::Live(Live::Open(live::Draft::Pod(
+            Msg::Live(Live::Editor(EditorEvent::Open(live::Draft::Pod(
                 "training03".into(),
                 runpod_cockpit::runpod::operations::Action::Stop,
-            ))),
-            Msg::Live(Live::Review),
-            Msg::Live(Live::Confirm),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Review)),
+            Msg::Live(Live::Editor(EditorEvent::Confirm)),
         ],
     );
     let snapshot = app
@@ -360,11 +377,11 @@ fn demo_profile_actions_update_the_synthetic_snapshot_synchronously() {
     send_offline(
         &mut app,
         [
-            Msg::Live(Live::Open(live::Draft::Pod(
+            Msg::Live(Live::Editor(EditorEvent::Open(live::Draft::Pod(
                 "training03".into(),
                 runpod_cockpit::runpod::operations::Action::Start,
-            ))),
-            Msg::Live(Live::Confirm),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Confirm)),
         ],
     );
     assert!(matches!(app.live.notice, Some(Notice::Success(Some(id))) if id == "training03"));
@@ -423,11 +440,15 @@ fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
     send_offline(
         &mut app,
         [
-            Msg::Live(Live::Open(live::Draft::NewVolume)),
-            Msg::Live(Live::Edit(live::Edit::Name("demo-volume".into()))),
-            Msg::Live(Live::Edit(live::Edit::Size("64".into()))),
-            Msg::Live(Live::Review),
-            Msg::Live(Live::Confirm),
+            Msg::Live(Live::Editor(EditorEvent::Open(live::Draft::NewVolume))),
+            Msg::Live(Live::Editor(EditorEvent::Edit(live::Edit::Name(
+                "demo-volume".into(),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Edit(live::Edit::Size(
+                "64".into(),
+            )))),
+            Msg::Live(Live::Editor(EditorEvent::Review)),
+            Msg::Live(Live::Editor(EditorEvent::Confirm)),
         ],
     );
     let snapshot = app
@@ -452,7 +473,9 @@ fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
         &mut app,
         [
             Msg::Live(Live::Tab(Tab::Volumes)),
-            Msg::Live(Live::MigrateVolume(created.id.clone())),
+            Msg::Live(Live::VolumeMigration(VolumeMigrationEvent::Open(
+                created.id.clone().into(),
+            ))),
         ],
     );
     assert_eq!(
@@ -463,12 +486,24 @@ fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
     if created.location == target {
         send_offline(
             &mut app,
-            [Msg::Live(Live::PickVolumeTarget("EU-RO-1".into()))],
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget("EU-RO-1".into()),
+            ))],
         );
     } else {
-        send_offline(&mut app, [Msg::Live(Live::PickVolumeTarget(target.into()))]);
+        send_offline(
+            &mut app,
+            [Msg::Live(Live::VolumeMigration(
+                VolumeMigrationEvent::PickTarget(target.into()),
+            ))],
+        );
     }
-    send_offline(&mut app, [Msg::Live(Live::ConfirmVolumeMigration)]);
+    send_offline(
+        &mut app,
+        [Msg::Live(Live::VolumeMigration(
+            VolumeMigrationEvent::Confirm,
+        ))],
+    );
     assert!(matches!(
         app.live.notice,
         Some(Notice::VolumeMigrated { .. })
@@ -479,7 +514,9 @@ fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
         &mut app,
         [
             Msg::Live(Live::Tab(Tab::Pods)),
-            Msg::Live(Live::MigratePod("training03".into())),
+            Msg::Live(Live::PodMigration(PodMigrationEvent::Open(
+                "training03".into(),
+            ))),
         ],
     );
     assert_eq!(
@@ -489,8 +526,8 @@ fn demo_plugins_migrations_and_disconnect_never_start_background_tasks() {
     send_offline(
         &mut app,
         [
-            Msg::Live(Live::PickMigrationOffer(0)),
-            Msg::Live(Live::ConfirmPodMigration),
+            Msg::Live(Live::PodMigration(PodMigrationEvent::PickOffer(0))),
+            Msg::Live(Live::PodMigration(PodMigrationEvent::Confirm)),
         ],
     );
     assert!(matches!(app.live.notice, Some(Notice::Relocated { .. })));
@@ -594,7 +631,11 @@ fn live_retry_is_visible_cancellable_and_does_not_recreate_a_pod() {
     let mut app = verified_app();
     app.change_language(Language::English);
     let labels = app.language.labels();
-    let pods=serde_json::from_str(r#"[{"id":"pod1","name":"work","status":"EXITED","actions":["start","terminate"],"cost":0.4,"gpu":{"id":"gpu","count":1}}]"#).unwrap();
+    let pods = serde_json::from_str(
+        r#"[{"id":"pod1","name":"work","status":"EXITED",
+        "actions":["start","terminate"],"cost":0.4,"gpu":{"id":"gpu","count":1}}]"#,
+    )
+    .unwrap();
     send(
         &mut app,
         [
@@ -712,8 +753,11 @@ fn empty_lane_space_navigates_to_the_matching_live_section() {
     );
     for (x, tab) in [(130., live::Tab::Pods), (690., live::Tab::Volumes)] {
         app.live.tab = live::Tab::Overview;
-        let mut ui =
-            iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(860., 640.),
+            app.view(),
+        );
         ui.point_at(iced::Point::new(x, 550.));
         ui.simulate(iced_test::simulator::click());
         let messages = ui.into_messages().collect::<Vec<_>>();
@@ -782,7 +826,9 @@ fn pod_form() -> App {
                 balance: Ok(10.),
             }))),
             Msg::Live(Live::Tab(Tab::Gpus)),
-            Msg::Live(Live::Offers(Ok(Arc::new(vec![offer])))),
+            Msg::Live(Live::Catalog(CatalogEvent::Offers(Ok(Arc::new(vec![
+                offer,
+            ]))))),
         ],
     );
     click(&mut app, labels.deploy);
@@ -802,7 +848,9 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
     );
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("sample".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "sample".into(),
+        ))))],
     );
     assert!(
         iced_test::simulator(app.view())
@@ -811,9 +859,9 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
     );
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Image(
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Image(
             "test/image:latest".into(),
-        )))],
+        ))))],
     );
     click(&mut app, labels.review_pod);
     click(&mut app, labels.back);
@@ -865,16 +913,23 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     };
     send(
         &mut app,
-        [Msg::Live(Live::Offers(Ok(Arc::new(vec![offer]))))],
+        [Msg::Live(Live::Catalog(CatalogEvent::Offers(Ok(
+            Arc::new(vec![offer]),
+        ))))],
     );
     click(&mut app, labels.deploy);
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("ollama".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "ollama".into(),
+        ))))],
     );
     click(&mut app, labels.browse_images);
     let templates: Vec<Template> = serde_json::from_str(
-        r#"[{"id":"ollama-cuda","name":"Ollama CUDA","image":"ollama/ollama:latest","disk":40,"official":false,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":100}}]"#,
+        r#"[{"id":"ollama-cuda","name":"Ollama CUDA","image":"ollama/ollama:latest","disk":40,
+            "official":false,"verified":true,"category":"NVIDIA","serverless":false,
+            "gpuCompatibility":{"incompatibleGpuTypeIds":[]},
+            "stats":{"deployersLast30Days":100}}]"#,
     )
     .unwrap();
     send(
@@ -893,10 +948,12 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     assert!(app.live.editor.is_some());
     send(
         &mut app,
-        [Msg::Live(Live::Deployed(Err(Failure::Refused {
-            capacity: true,
-            message: "HTTP 409 GPU_UNAVAILABLE".into(),
-        })))],
+        [Msg::Live(Live::Editor(EditorEvent::Deployed(Err(
+            Failure::Refused {
+                capacity: true,
+                message: "HTTP 409 GPU_UNAVAILABLE".into(),
+            },
+        ))))],
     );
     assert!(!app.live.busy);
     let form = app.live.editor.as_ref().expect("editor should stay open");
@@ -908,20 +965,33 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     );
     assert_eq!(form.retry.seconds, 30);
     assert!(form.retry_wait.is_some());
-    send(&mut app, [Msg::Live(Live::Edit(Edit::Delay(1)))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Delay(1))))],
+    );
     assert_eq!(app.live.editor.as_ref().unwrap().retry.seconds, 5);
-    send(&mut app, [Msg::Live(Live::Edit(Edit::Delay(99999)))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Delay(
+            99999,
+        ))))],
+    );
     assert_eq!(app.live.editor.as_ref().unwrap().retry.seconds, 3600);
     app.live.editor.as_mut().unwrap().retry.seconds = 30;
     app.live.editor.as_mut().unwrap().retry_wait = Some(std::time::Instant::now());
-    send(&mut app, [Msg::Live(Live::RetryDeploy)]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::RetryDeploy))],
+    );
     assert!(app.live.busy);
     send(
         &mut app,
-        [Msg::Live(Live::Deployed(Err(Failure::Refused {
-            capacity: true,
-            message: "HTTP 409 GPU_UNAVAILABLE".into(),
-        })))],
+        [Msg::Live(Live::Editor(EditorEvent::Deployed(Err(
+            Failure::Refused {
+                capacity: true,
+                message: "HTTP 409 GPU_UNAVAILABLE".into(),
+            },
+        ))))],
     );
     assert!(!app.live.busy);
     assert!(app.live.editor.as_ref().unwrap().retry_wait.is_some());
@@ -930,11 +1000,18 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     click(&mut app, labels.create_now);
     assert!(app.live.busy);
     let pod: Pod = serde_json::from_value(serde_json::json!({
-        "id":"pod-ollama","name":"ollama","cost":0.26,"gpu":{"id":"NVIDIA GeForce RTX 3070","count":1},
-        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start","terminate"]
+        "id":"pod-ollama","name":"ollama","cost":0.26,"gpu":{"id":"NVIDIA GeForce RTX 3070",
+            "count":1},
+        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start",
+            "terminate"]
     }))
     .unwrap();
-    send(&mut app, [Msg::Live(Live::Deployed(Ok(Arc::new(pod))))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Deployed(Ok(
+            Arc::new(pod),
+        ))))],
+    );
     assert!(!app.live.busy);
     assert_eq!(app.live.tab, Tab::Pods);
     assert!(app.live.editor.is_none());
@@ -960,14 +1037,27 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
     let labels = app.language.labels();
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("studio".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "studio".into(),
+        ))))],
     );
     click(&mut app, labels.browse_images);
-    let templates:Vec<Template>=serde_json::from_str(r#"[
-        {"id":"base","name":"Base","image":"example/base:v1","disk":20,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":32}},
-        {"id":"big","name":"Huge","image":"example/studio:cu128","disk":90,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":80,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":30}},
-        {"id":"small","name":"Studio","image":"example/studio:cu128","disk":50,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":24,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":10}}
-    ]"#).unwrap();
+    let templates: Vec<Template> = serde_json::from_str(
+        r#"[
+        {"id":"base","name":"Base","image":"example/base:v1","disk":20,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":32}},
+        {"id":"big","name":"Huge","image":"example/studio:cu128","disk":90,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"minVramInGb":80,"incompatibleGpuTypeIds":[]},
+        "stats":{"deployersLast30Days":30}},
+        {"id":"small","name":"Studio","image":"example/studio:cu128","disk":50,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"minVramInGb":24,"incompatibleGpuTypeIds":[]},
+        "stats":{"deployersLast30Days":10}}
+    ]"#,
+    )
+    .unwrap();
     let search = || Msg::Live(Live::Images(ImageEvent::Search("STUDIO cu128".into())));
     send(
         &mut app,
@@ -983,7 +1073,12 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
     assert_eq!(form.image, "example/studio:cu128");
     assert!(!form.template);
     assert_eq!(form.size, "50");
-    send(&mut app, [Msg::Live(Live::Edit(Edit::Size("100".into())))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Size(
+            "100".into(),
+        ))))],
+    );
     click(&mut app, labels.browse_images);
     send(&mut app, [search()]);
     click(&mut app, labels.use_template);
@@ -1063,9 +1158,9 @@ fn replacement_picker_opens_and_loads_alternatives() {
     };
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);
@@ -1076,11 +1171,13 @@ fn replacement_picker_opens_and_loads_alternatives() {
     send(
         &mut app,
         [
-            Msg::Live(Live::Open(live::Draft::Pod(
+            Msg::Live(Live::Editor(EditorEvent::Open(live::Draft::Pod(
                 "source".into(),
                 runpod_cockpit::runpod::operations::Action::Start,
+            )))),
+            Msg::Live(Live::PodMigration(PodMigrationEvent::Cancel(
+                "source".into(),
             ))),
-            Msg::Live(Live::CancelRelocation("source".into())),
         ],
     );
     assert!(app.live.editor.is_none());
@@ -1153,9 +1250,9 @@ fn replacement_picker_handles_community_pod_without_datacenter_or_network_volume
     assert!(app.live.busy, "catalog request should be pending");
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);
@@ -1226,9 +1323,9 @@ fn community_local_disk_migration_accepts_offer_without_datacenter_or_s3() {
     };
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);

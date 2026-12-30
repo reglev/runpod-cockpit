@@ -10,6 +10,7 @@ use iced::{
     widget::{container, row, text},
 };
 
+#[derive(Debug)]
 pub(super) struct Banner {
     pub(super) activity: Activity,
     message: &'static str,

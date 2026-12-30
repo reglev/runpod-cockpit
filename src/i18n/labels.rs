@@ -1,6 +1,7 @@
 //! All locales must supply the same fields at compile time.
+#[derive(Debug)]
 #[allow(dead_code)] // Keep the complete translation table for live and future UI copy.
-pub struct Labels {
+pub(crate) struct Labels {
     pub config_unreadable: &'static str,
     pub config_invalid: &'static str,
     pub theme: &'static str,
@@ -204,6 +205,7 @@ pub struct Labels {
     pub ssh_hint: &'static str,
     pub ssh_identity: &'static str,
     pub exit_code: &'static str,
+    pub ssh_failed_hint: &'static str,
     pub ssh_launch_error: &'static str,
     pub close_console: &'static str,
     pub updated: &'static str,

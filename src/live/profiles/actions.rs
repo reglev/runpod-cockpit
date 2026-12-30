@@ -1,5 +1,6 @@
 //! Stream safe progress from the shared native Rust controller.
 use super::Message;
+use crate::domain::{PodId, RunToken};
 use crate::live::retry::{self, Policy};
 use iced::{
     Task,
@@ -18,7 +19,7 @@ use std::{
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
+pub(crate) enum Action {
     Status,
     Start,
     Switch,
@@ -28,13 +29,13 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn retryable(self) -> bool {
+    pub(crate) fn retryable(self) -> bool {
         matches!(self, Self::Start | Self::Repair)
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Stage {
+pub(crate) enum Stage {
     #[default]
     Preparing,
     Provisioning,
@@ -47,7 +48,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub fn advance(&mut self, line: &str) {
+    pub(crate) fn advance(&mut self, line: &str) {
         let text = line.to_lowercase();
         if text.contains("fehler") || text.contains("error") || text.contains("failed") {
             *self = Self::Error;
@@ -100,7 +101,7 @@ impl Stage {
 }
 
 // Only show progress reported by a tool, never a percentage inferred from elapsed time.
-pub fn percentage(line: &str) -> Option<u8> {
+pub(crate) fn percentage(line: &str) -> Option<u8> {
     let (prefix, _) = line.rsplit_once('%')?;
     let number = prefix
         .trim_end()
@@ -111,7 +112,7 @@ pub fn percentage(line: &str) -> Option<u8> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Failure {
+pub(crate) enum Failure {
     Api(runpod_cockpit::runpod::Error),
     Timeout,
     Status,
@@ -119,7 +120,29 @@ pub enum Failure {
     Cancelled,
 }
 
-pub type Outcome = Result<(), Failure>;
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Timeout => f.write_str("the status check timed out"),
+            Self::Status => f.write_str("the profile status could not be determined"),
+            Self::Workflow(error) => write!(f, "workflow failed: {error}"),
+            Self::Cancelled => f.write_str("the action was cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Workflow(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) type Outcome = Result<(), Failure>;
 
 fn redact(line: &str) -> String {
     line.split_whitespace()
@@ -141,8 +164,24 @@ fn redact(line: &str) -> String {
         .join(" ")
 }
 
-pub struct Running {
-    pub token: Arc<()>,
+/// The pod a destructive action was reviewed against. Its ID and name are
+/// the exact pair shown at confirmation, never a fallback alias.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourcePod {
+    pub id: PodId,
+    pub name: String,
+}
+
+impl SourcePod {
+    /// The `(id, name)` pair expected by the workflow request.
+    pub(crate) fn into_pair(self) -> (String, String) {
+        (self.id.into(), self.name)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Running {
+    pub token: RunToken,
     pub cancel: Arc<AtomicBool>,
     pub action: Action,
     pub kind: Kind,
@@ -154,7 +193,7 @@ pub struct Running {
 }
 
 impl Running {
-    pub fn elapsed(&self) -> u64 {
+    pub(crate) fn elapsed(&self) -> u64 {
         self.started.elapsed().as_secs()
     }
 }
@@ -165,7 +204,7 @@ impl Drop for Running {
     }
 }
 
-pub fn launch(
+pub(crate) fn launch(
     client: runpod_cockpit::runpod::Runpod,
     request: Request,
     run: &Running,
@@ -211,7 +250,7 @@ pub fn launch(
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VolumeState {
+pub(crate) enum VolumeState {
     #[default]
     Unknown,
     Ready,
@@ -219,7 +258,7 @@ pub enum VolumeState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PodState {
+pub(crate) enum PodState {
     #[default]
     Unknown,
     Ready,
@@ -229,7 +268,7 @@ pub enum PodState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TunnelState {
+pub(crate) enum TunnelState {
     #[default]
     Unknown,
     Ready,
@@ -238,7 +277,7 @@ pub enum TunnelState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TotalState {
+pub(crate) enum TotalState {
     #[default]
     Unknown,
     Ready,
@@ -246,7 +285,7 @@ pub enum TotalState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProfileStatus {
+pub(crate) struct ProfileStatus {
     pub volume: VolumeState,
     pub pod: PodState,
     pub tunnel: TunnelState,
@@ -254,7 +293,7 @@ pub struct ProfileStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Repair {
+pub(crate) enum Repair {
     None,
     Volume,
     Tunnel,
@@ -262,7 +301,7 @@ pub enum Repair {
 }
 
 impl ProfileStatus {
-    pub fn repair(self) -> Repair {
+    pub(crate) fn repair(self) -> Repair {
         if self.total == TotalState::Ready
             || (self.total == TotalState::Unknown
                 && self.volume == VolumeState::Unknown
@@ -288,14 +327,14 @@ impl ProfileStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Conflict {
+pub(crate) struct Conflict {
     pub pod: String,
     pub profile: Option<String>,
     pub inplace: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Confirm {
+pub(crate) enum Confirm {
     Tunnel,
     Start,
     Repair,
@@ -304,7 +343,7 @@ pub enum Confirm {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenameError {
+pub(crate) enum RenameError {
     Root,
     Invalid,
     Missing,
@@ -312,7 +351,22 @@ pub enum RenameError {
     Io,
 }
 
-pub fn valid_name(name: &str) -> bool {
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for RenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Root => "the root profile cannot be renamed",
+            Self::Invalid => "the profile name is invalid",
+            Self::Missing => "the profile configuration is missing",
+            Self::Exists => "a profile with this name already exists",
+            Self::Io => "the profile could not be renamed on disk",
+        })
+    }
+}
+
+impl std::error::Error for RenameError {}
+
+pub(crate) fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64
@@ -322,7 +376,7 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<String, RenameError> {
+pub(crate) fn rename_profile(root: &Path, old: &str, new: &str) -> Result<String, RenameError> {
     let new = new.trim();
     if old == "@root" || old == "config.env" {
         return Err(RenameError::Root);
@@ -338,8 +392,7 @@ pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<String, Renam
     let old_config = old_dir.join("config.env");
     match std::fs::symlink_metadata(&old_config) {
         Ok(meta) if meta.file_type().is_file() && !meta.file_type().is_symlink() => {}
-        Ok(_) => return Err(RenameError::Missing),
-        Err(_) => return Err(RenameError::Missing),
+        Ok(_) | Err(_) => return Err(RenameError::Missing),
     }
     let new_dir = conf.join(new);
     if std::fs::symlink_metadata(&new_dir).is_ok() {

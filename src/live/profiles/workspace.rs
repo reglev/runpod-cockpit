@@ -28,6 +28,19 @@ pub(super) enum Error {
     Io,
 }
 
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "the workspace source or destination is invalid",
+            Self::NotEmpty => "the destination folder is not empty",
+            Self::Io => "the workspace could not be copied",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
 pub(super) fn install(source: &Path, destination: &Path, kind: Kind) -> Result<PathBuf, Error> {
     let source = validate_source_root(source)?;
     let source_id = validate_manifest(&source, kind)?;
@@ -106,7 +119,7 @@ fn validate_manifest(root: &Path, kind: Kind) -> Result<String, Error> {
 
 pub(super) fn safe_relative(value: &str) -> Option<PathBuf> {
     if value.is_empty()
-        || value.chars().any(|c| c.is_control())
+        || value.chars().any(char::is_control)
         || value.starts_with('/')
         || value.starts_with('\\')
         || value.as_bytes().get(1) == Some(&b':')
@@ -419,7 +432,7 @@ fn walk_workflows(plan: &mut Plan, source: &Path, destination: &Path) -> Result<
     let mut entries = entries
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Io)?;
-    entries.sort_by_key(|entry| entry.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let file_type = entry.file_type().map_err(|_| Error::Io)?;
         if file_type.is_symlink() {
@@ -514,7 +527,7 @@ fn is_template_name(name: &OsStr) -> bool {
         && !denied_name(name)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Plan {
     files: BTreeMap<PathBuf, PathBuf>,
 }
@@ -610,12 +623,9 @@ fn copy_files(plan: &Plan, staging: &Path) -> Result<(), Error> {
 fn stage_and_commit(plan: &Plan, destination: &Path) -> Result<PathBuf, Error> {
     let parent = destination.parent().ok_or(Error::Invalid)?;
     let created = ensure_parent(parent)?;
-    let staging = match Builder::new().prefix(STAGING_PREFIX).tempdir_in(parent) {
-        Ok(staging) => staging,
-        Err(_) => {
-            cleanup_created(&created);
-            return Err(Error::Io);
-        }
+    let Ok(staging) = Builder::new().prefix(STAGING_PREFIX).tempdir_in(parent) else {
+        cleanup_created(&created);
+        return Err(Error::Io);
     };
     if let Err(error) = copy_files(plan, staging.path()) {
         drop(staging);
@@ -796,7 +806,8 @@ mod tests {
 
     fn manifest(kind: Kind) -> String {
         format!(
-            "protocol = 1\nid = \"{}\"\nname = \"{}\"\nexecutable = \"bin/{}\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"{}\"\nname = \"{}\"\nexecutable = \"bin/{}\"\ncapabilities = \
+                [\"profiles.list\"]\n",
             kind.id(),
             kind.name(),
             kind.id()
@@ -811,7 +822,8 @@ mod tests {
         );
         write(
             &root.join("conf/demo/config.env"),
-            "VLLM_PORT=8000\nPOD_NAME=demo-pod\nVOLUME_NAME=demo-volume\nDATA_CENTER_ID=EU-RO-1\nVLLM_MODELS_MANIFEST=\"weights list.txt\"\n",
+            "VLLM_PORT=8000\nPOD_NAME=demo-pod\nVOLUME_NAME=demo-volume\nDATA_CENTER_ID=EU-RO-1\n\
+                VLLM_MODELS_MANIFEST=\"weights list.txt\"\n",
         );
         write(&root.join("conf/demo/weights list.txt"), "model-a.gguf\n");
         write(
@@ -1037,7 +1049,8 @@ mod tests {
         let source = temp.path().join("custom");
         write(
             &source.join(MANIFEST),
-            "protocol = 1\nid = \"studio.comfy\"\nname = \"Studio\"\nfamily = \"comfyui\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"studio.comfy\"\nname = \"Studio\"\nfamily = \"comfyui\"\n\
+                capabilities = [\"profiles.list\"]\n",
         );
         write(
             &source.join("conf/studio/config.env"),
@@ -1058,7 +1071,8 @@ mod tests {
         let family_mismatch = temp.path().join("mismatch");
         write(
             &family_mismatch.join(MANIFEST),
-            "protocol = 1\nid = \"studio.other\"\nfamily = \"llm\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"studio.other\"\nfamily = \"llm\"\ncapabilities = \
+                [\"profiles.list\"]\n",
         );
         write(
             &family_mismatch.join("conf/studio/config.env"),

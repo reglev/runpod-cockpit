@@ -1,5 +1,6 @@
 //! Freeze a validated change for review before sending any write request.
 use super::retry::{self, Policy};
+use crate::domain::{PodId, VolumeId};
 use runpod_cockpit::runpod::{
     Snapshot,
     catalog::{Center, Offer},
@@ -9,17 +10,17 @@ use runpod_cockpit::runpod::{
 };
 
 #[derive(Clone, Debug)]
-pub enum Draft {
-    Pod(String, Action),
-    Rename(String),
+pub(crate) enum Draft {
+    Pod(PodId, Action),
+    Rename(PodId),
     Deploy(usize),
     NewVolume,
-    EditVolume(String),
-    DeleteVolume(String),
+    EditVolume(VolumeId),
+    DeleteVolume(VolumeId),
 }
 
 #[derive(Clone, Debug)]
-pub enum Edit {
+pub(crate) enum Edit {
     Name(String),
     Image(String),
     Template(bool),
@@ -35,7 +36,12 @@ pub enum Edit {
     Confirmation(String),
 }
 
-pub struct Form {
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent form checkboxes, not states of one machine"
+)]
+pub(crate) struct Form {
     pub deploy_error: Option<Failure>,
     pub retry: Policy,
     pub deploy_attempt: u32,
@@ -62,7 +68,7 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn new(
+    pub(crate) fn new(
         draft: Draft,
         snapshot: &Snapshot,
         offers: &[Offer],
@@ -105,13 +111,13 @@ impl Form {
             }
             Draft::Deploy(index) => {
                 let offer = offers.get(*index)?;
-                form.location = offer.location.id.clone();
+                form.location.clone_from(&offer.location.id);
                 form.offer = Some(offer.clone());
             }
             Draft::NewVolume => {
                 let center = centers.first()?;
-                form.location = center.id.clone();
-                form.tier = center.network_volume_types.first()?.clone();
+                form.location.clone_from(&center.id);
+                form.tier.clone_from(center.network_volume_types.first()?);
             }
             Draft::EditVolume(id) | Draft::DeleteVolume(id) => {
                 let volume = snapshot
@@ -133,7 +139,7 @@ impl Form {
         Some(form)
     }
 
-    pub fn edit(&mut self, event: Edit, centers: &[Center]) {
+    pub(crate) fn edit(&mut self, event: Edit, centers: &[Center]) {
         if let Edit::CopyDisk(value) = event {
             self.copy_disk = value;
             return;
@@ -215,7 +221,7 @@ impl Form {
         }
     }
 
-    pub fn choose_image(&mut self, item: &Template, as_template: bool) {
+    pub(crate) fn choose_image(&mut self, item: &Template, as_template: bool) {
         self.template = as_template;
         self.image = if as_template {
             item.id.clone()
@@ -230,15 +236,15 @@ impl Form {
         self.selected_image = Some(item.clone());
     }
 
-    pub fn change(&self) -> Option<Change> {
+    pub(crate) fn change(&self) -> Option<Change> {
         let name = self.name.trim().to_owned();
         Some(match &self.draft {
             Draft::Pod(id, action) => Change::Pod {
-                id: id.clone(),
+                id: id.to_string(),
                 action: *action,
             },
             Draft::Rename(id) => Change::RenamePod {
-                id: id.clone(),
+                id: id.to_string(),
                 name,
             },
             Draft::Deploy(_) => Change::Deploy {
@@ -257,24 +263,24 @@ impl Form {
                 size: self.size.parse().ok()?,
             },
             Draft::EditVolume(id) => Change::UpdateVolume {
-                id: id.clone(),
+                id: id.to_string(),
                 name,
                 size: self.size.parse().ok()?,
             },
-            Draft::DeleteVolume(id) => Change::DeleteVolume { id: id.clone() },
+            Draft::DeleteVolume(id) => Change::DeleteVolume { id: id.to_string() },
         })
     }
 
-    pub fn review(&mut self, snapshot: &Snapshot) {
+    pub(crate) fn review(&mut self, snapshot: &Snapshot) {
         self.review_requested = true;
         self.review = self.change().filter(|change| change.valid_for(snapshot));
     }
 
-    pub fn editable(&self) -> bool {
+    pub(crate) fn editable(&self) -> bool {
         !matches!(self.draft, Draft::Pod(..) | Draft::DeleteVolume(_))
     }
 
-    pub fn back(&mut self) {
+    pub(crate) fn back(&mut self) {
         if self.editable() {
             self.deploy_error = None;
             self.retry_wait = None;
@@ -284,13 +290,13 @@ impl Form {
         }
     }
 
-    pub fn begin_deploy(&mut self) {
+    pub(crate) fn begin_deploy(&mut self) {
         self.deploy_error = None;
         self.retry_wait = None;
         self.deploy_attempt = self.deploy_attempt.saturating_add(1).max(1);
     }
 
-    pub fn deployment_failed(&mut self, error: Failure) {
+    pub(crate) fn deployment_failed(&mut self, error: Failure) {
         let capacity = matches!(error, Failure::Refused { capacity: true, .. });
         self.deploy_error = Some(error);
         if capacity && self.retry.enabled && self.deploy_attempt < retry::MAX_ATTEMPTS {
@@ -302,11 +308,11 @@ impl Form {
         }
     }
 
-    pub fn retry_due(&self, now: std::time::Instant) -> bool {
+    pub(crate) fn retry_due(&self, now: std::time::Instant) -> bool {
         matches!(self.draft, Draft::Deploy(_)) && self.retry_wait.is_some_and(|at| at <= now)
     }
 
-    pub fn confirmed(&self) -> Option<Change> {
+    pub(crate) fn confirmed(&self) -> Option<Change> {
         let change = self.review.as_ref()?;
         if change.deletion_id().is_some() && self.confirmation.trim() != self.name.trim() {
             return None;
@@ -324,7 +330,11 @@ mod tests {
     fn deletion_confirmation_accepts_the_visible_name_not_the_id() {
         let snapshot = Snapshot {
             pods: Ok(vec![]),
-            volumes: Ok(serde_json::from_str(r#"[{"id":"vol_123","name":"models","type":"STANDARD","size":10,"dataCenter":"EU-CZ-1"}]"#).unwrap()),
+            volumes: Ok(serde_json::from_str(
+                r#"[{"id":"vol_123","name":"models","type":"STANDARD",
+                "size":10,"dataCenter":"EU-CZ-1"}]"#,
+            )
+            .unwrap()),
             balance: Ok(0.),
         };
         let mut form =

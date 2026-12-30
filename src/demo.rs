@@ -2,8 +2,10 @@
 //! Nothing in this module performs network, vault, dialog or project file I/O.
 use crate::{
     App, Msg, accounts,
+    domain::{AccountId, PodId, RunToken, VolumeId},
     live::{
-        self, Draft, Event, Notice, Tab,
+        self, AccessEvent, Draft, EditorEvent, Event, Notice, PodMigrationEvent, S3Event, Tab,
+        VolumeMigrationEvent,
         profiles::{
             self as profile_browser, Message as ProfileMessage,
             actions::{
@@ -12,7 +14,7 @@ use crate::{
             },
             plugins::Plugin,
         },
-        relocate::{PodMigration, PodStage, VolumeDialogStage, VolumeMigration},
+        relocate::{PodMigration, PodStage, Relocated, VolumeDialogStage, VolumeMigration},
         starts,
     },
 };
@@ -33,10 +35,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const ACCOUNT_ID: &str = "demo";
-pub const ACCOUNT_NAME: &str = "Demo Studio";
+pub(crate) const ACCOUNT_ID: &str = "demo";
+pub(crate) const ACCOUNT_NAME: &str = "Demo Studio";
 
-pub fn session() -> accounts::Session {
+pub(crate) fn session() -> accounts::Session {
     let client = runpod_cockpit::runpod::Runpod::new(Secret::new("demo-session-only".into()))
         .expect("demo client is never used for requests");
     accounts::Session {
@@ -50,7 +52,7 @@ pub fn session() -> accounts::Session {
     }
 }
 
-pub fn snapshot() -> Arc<Snapshot> {
+pub(crate) fn snapshot() -> Arc<Snapshot> {
     let pods = serde_json::from_value(serde_json::json!([
         {
             "id":"studio01","name":"ComfyUI · Studio","status":"RUNNING",
@@ -77,9 +79,11 @@ pub fn snapshot() -> Arc<Snapshot> {
     ]))
     .expect("valid demo pods");
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"},
+        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"},
         {"id":"vol02","name":"LLM · Models","size":150,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD","dataCenter":"US-KS-2"}
+        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD",
+            "dataCenter":"US-KS-2"}
     ]))
     .expect("valid demo volumes");
     Arc::new(Snapshot {
@@ -89,7 +93,7 @@ pub fn snapshot() -> Arc<Snapshot> {
     })
 }
 
-pub fn dashboard() -> live::Dashboard {
+pub(crate) fn dashboard() -> live::Dashboard {
     let mut dashboard = live::Dashboard::blank();
     dashboard.profiles = live::profiles::Browser::demo();
     dashboard.finder.offers = offers(Cloud::Secure, 1);
@@ -99,7 +103,7 @@ pub fn dashboard() -> live::Dashboard {
     dashboard
 }
 
-pub fn catalog(kind: Kind) -> Arc<Catalog> {
+pub(crate) fn catalog(kind: Kind) -> Arc<Catalog> {
     match kind {
         Kind::Llm => Arc::new(Catalog {
             protocol: 1,
@@ -158,7 +162,7 @@ pub fn catalog(kind: Kind) -> Arc<Catalog> {
     }
 }
 
-pub fn plugins() -> Vec<Plugin> {
+pub(crate) fn plugins() -> Vec<Plugin> {
     vec![
         Plugin::demo(
             "runpod.llm",
@@ -177,7 +181,7 @@ pub fn plugins() -> Vec<Plugin> {
     ]
 }
 
-pub fn offers(cloud: Cloud, count: u32) -> Arc<Vec<Offer>> {
+pub(crate) fn offers(cloud: Cloud, count: u32) -> Arc<Vec<Offer>> {
     let factor = match cloud {
         Cloud::Secure => 1.0,
         Cloud::Community => 0.7,
@@ -209,7 +213,7 @@ pub fn offers(cloud: Cloud, count: u32) -> Arc<Vec<Offer>> {
     )
 }
 
-pub fn centers() -> Arc<Vec<Center>> {
+pub(crate) fn centers() -> Arc<Vec<Center>> {
     Arc::new(
         serde_json::from_value(serde_json::json!([
             {
@@ -232,11 +236,12 @@ pub fn centers() -> Arc<Vec<Center>> {
     )
 }
 
-pub fn templates(community: bool) -> Arc<Vec<Template>> {
+pub(crate) fn templates(community: bool) -> Arc<Vec<Template>> {
     let source = if community {
         serde_json::json!([
             {
-                "id":"community-comfyui","name":"ComfyUI Community","image":"community/comfyui:latest",
+                "id":"community-comfyui","name":"ComfyUI Community",
+                    "image":"community/comfyui:latest",
                 "disk":50,"official":false,"verified":false,"category":"NVIDIA","serverless":false,
                 "gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":120}
             },
@@ -268,7 +273,7 @@ pub fn templates(community: bool) -> Arc<Vec<Template>> {
     Arc::new(serde_json::from_value(source).expect("valid demo templates"))
 }
 
-pub fn profile_status(profile: &Profile, kind: Kind, snapshot: &Snapshot) -> ProfileStatus {
+pub(crate) fn profile_status(profile: &Profile, kind: Kind, snapshot: &Snapshot) -> ProfileStatus {
     let pod = profile.pod_name.as_deref().and_then(|name| {
         snapshot
             .pods
@@ -306,7 +311,7 @@ pub fn profile_status(profile: &Profile, kind: Kind, snapshot: &Snapshot) -> Pro
 
 /// Apply a confirmed change to the in-memory snapshot and return an ID for the
 /// success notice when the real API would return one.
-pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
+pub(crate) fn apply_change(snapshot: &mut Snapshot, change: Change) -> String {
     match change {
         Change::Pod { id, action } => {
             if let Ok(pods) = &mut snapshot.pods {
@@ -328,7 +333,7 @@ pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
                     }
                 }
             }
-            Some(id)
+            id
         }
         Change::RenamePod { id, name } => {
             if let Ok(pods) = &mut snapshot.pods
@@ -336,7 +341,7 @@ pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
             {
                 pod.name = name;
             }
-            Some(id)
+            id
         }
         Change::Deploy {
             offer,
@@ -389,7 +394,7 @@ pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
             if let Ok(pods) = &mut snapshot.pods {
                 pods.insert(0, pod);
             }
-            Some(id)
+            id
         }
         Change::CreateVolume {
             name,
@@ -418,7 +423,7 @@ pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
                     },
                 );
             }
-            Some(id)
+            id
         }
         Change::UpdateVolume { id, name, size } => {
             if let Ok(volumes) = &mut snapshot.volumes
@@ -427,13 +432,13 @@ pub fn apply_change(snapshot: &mut Snapshot, change: Change) -> Option<String> {
                 volume.name = name;
                 volume.size = size;
             }
-            Some(id)
+            id
         }
         Change::DeleteVolume { id } => {
             if let Ok(volumes) = &mut snapshot.volumes {
                 volumes.retain(|volume| volume.id != id);
             }
-            Some(id)
+            id
         }
     }
 }
@@ -456,7 +461,7 @@ fn next_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String 
 }
 
 /// Mark the pod referenced by a demo profile as running or stopped.
-pub fn apply_profile_action(
+pub(crate) fn apply_profile_action(
     snapshot: &mut Snapshot,
     profile: &Profile,
     action: ProfileAction,
@@ -606,15 +611,22 @@ fn relocate_demo_pod(
     Some(volumes)
 }
 
-pub fn status_duration() -> Duration {
+fn relocated(pod: impl Into<PodId>, volumes: Vec<String>) -> Notice {
+    Notice::Relocated(Relocated {
+        pod: pod.into(),
+        volumes: volumes.into_iter().map(VolumeId::from).collect(),
+    })
+}
+
+pub(crate) fn status_duration() -> Duration {
     Duration::from_millis(536)
 }
 
 impl App {
     pub(crate) fn demo_profile_execute(
         &mut self,
-        token: Arc<()>,
-        request: runpod_workflows::Request,
+        token: RunToken,
+        request: &runpod_workflows::Request,
     ) -> Task<Msg> {
         let Some(snapshot) = self
             .accounts
@@ -629,9 +641,7 @@ impl App {
             .profiles
             .running
             .as_ref()
-            .filter(|running| {
-                Arc::ptr_eq(&running.token, &token) && running.action != ProfileAction::Status
-            })
+            .filter(|running| running.token == token && running.action != ProfileAction::Status)
             .map(|running| {
                 (
                     running.action,
@@ -674,18 +684,18 @@ impl App {
             .map(profile_browser::msg);
         if result.is_ok() {
             let browser = &mut self.live.profiles;
-            browser.log_status = None;
-            browser.logs.clear();
-            browser.logs.push_back(format!(
+            browser.log.status = None;
+            browser.log.lines.clear();
+            browser.log.lines.push_back(format!(
                 "[demo] simulated profile action {action:?} without local scripts or cloud calls"
             ));
             if let Some(selected) = browser.current().selected().cloned() {
                 let status = profile_status(&selected, kind, &data);
-                browser.status = Some(status);
-                browser.status_checked = Some(Instant::now());
-                browser.log_action = Some(action);
-                browser.log_profile = Some(selected.id);
-                browser.logs.push_back(format!(
+                browser.health.report = Some(status);
+                browser.health.checked = Some(Instant::now());
+                browser.log.action = Some(action);
+                browser.log.profile = Some(selected.id);
+                browser.log.lines.push_back(format!(
                     "[demo] service {:?}, pod {:?}",
                     status.total, status.pod
                 ));
@@ -725,7 +735,7 @@ impl App {
                 apply_change(
                     &mut data,
                     Change::Pod {
-                        id: id.clone(),
+                        id: id.to_string(),
                         action: Action::Start,
                     },
                 );
@@ -733,16 +743,16 @@ impl App {
                     session.snapshot = Some(Arc::new(data));
                 }
                 self.live.starts.jobs.remove(&id);
-                self.live.notice = Some(Notice::Success(Some(id)));
+                self.live.notice = Some(Notice::Success(Some(id.into())));
             }
             starts::Message::Logs(id) => {
-                self.live.starts.logs = Some((
-                    id,
-                    Ok(vec![
+                self.live.starts.logs = Some(starts::PodLogs {
+                    pod: id,
+                    lines: Ok(vec![
                         "[demo] synthetic system event 1: container started".into(),
                         "[demo] synthetic system event 2: service is ready".into(),
                     ]),
-                ));
+                });
             }
             starts::Message::Due(_)
             | starts::Message::Result(..)
@@ -761,9 +771,8 @@ impl App {
         }
         let snapshot = self.accounts.session.as_ref()?.snapshot.clone()?;
         match event {
-            Event::Confirm => {
-                let Some(change) = self.live.editor.as_ref().and_then(|form| form.confirmed())
-                else {
+            Event::Editor(EditorEvent::Confirm) => {
+                let Some(change) = self.live.editor.as_ref().and_then(live::Form::confirmed) else {
                     return Some(Task::none());
                 };
                 if !change.valid_for(&snapshot) {
@@ -829,10 +838,7 @@ impl App {
                     }
                     self.live.editor = None;
                     self.live.busy = false;
-                    self.live.notice = Some(Notice::Relocated {
-                        pod: pod_id,
-                        volumes,
-                    });
+                    self.live.notice = Some(relocated(pod_id, volumes));
                     return Some(Task::none());
                 }
                 let deploy = matches!(change, Change::Deploy { .. });
@@ -846,10 +852,10 @@ impl App {
                 if deploy {
                     self.live.tab = Tab::Pods;
                 }
-                self.live.notice = Some(Notice::Success(id));
+                self.live.notice = Some(Notice::Success(Some(id)));
                 Some(Task::none())
             }
-            Event::Alternatives => {
+            Event::Editor(EditorEvent::Alternatives) => {
                 let Some(pod_id) = self
                     .live
                     .editor
@@ -877,7 +883,7 @@ impl App {
                 self.live.busy = false;
                 Some(Task::none())
             }
-            Event::SaveS3 => {
+            Event::S3(S3Event::Save) => {
                 let key = self.live.transfers.s3_input.clone();
                 if !key.is_empty() {
                     self.live.transfers.s3_input.clear();
@@ -886,13 +892,15 @@ impl App {
                 }
                 Some(Task::none())
             }
-            Event::OpenEndpoint(..) | Event::Shell(_) => Some(Task::none()),
-            Event::Copy(_) => {
+            Event::Access(AccessEvent::OpenEndpoint(..)) | Event::Access(AccessEvent::Shell(_)) => {
+                Some(Task::none())
+            }
+            Event::Access(AccessEvent::Copy(_)) => {
                 self.live.notice = Some(Notice::Copied);
                 Some(Task::none())
             }
-            Event::MigratePod(id) => {
-                if self.live.transfers.busy(id) {
+            Event::PodMigration(PodMigrationEvent::Open(id)) => {
+                if self.live.transfers.busy(id.as_str()) {
                     return Some(Task::none());
                 }
                 self.live.editor = None;
@@ -901,7 +909,7 @@ impl App {
                 self.live.transfers.pod_migration = Some(PodMigration::loading(id.clone()));
                 self.live.busy = true;
                 self.live.notice = None;
-                let account = self.accounts.session.as_ref()?.account.id.clone();
+                let account = AccountId::from(&self.accounts.session.as_ref()?.account.id);
                 let fresh = snapshot.clone();
                 let plan = fresh
                     .pods
@@ -913,16 +921,18 @@ impl App {
                     Some(plan) => Ok(offers(plan.cloud, plan.gpu.count)),
                     None => Ok(Arc::new(Vec::new())),
                 };
-                Some(self.update_live(Event::PodMigrationLoaded {
-                    account,
-                    base: snapshot,
-                    pod: id.clone(),
-                    fresh,
-                    plan: plan.map(Box::new),
-                    offers: available,
-                }))
+                Some(
+                    self.update_live(Event::PodMigration(PodMigrationEvent::Loaded {
+                        account,
+                        base: snapshot,
+                        pod: id.clone(),
+                        fresh,
+                        plan: plan.map(Box::new),
+                        offers: available,
+                    })),
+                )
             }
-            Event::ConfirmPodMigration => {
+            Event::PodMigration(PodMigrationEvent::Confirm) => {
                 let Some(dialog) = self.live.transfers.pod_migration.as_ref() else {
                     return Some(Task::none());
                 };
@@ -952,7 +962,8 @@ impl App {
                     .map(|mount| mount.volume_id.clone())
                     .collect::<Vec<_>>();
                 let mut data = (*fresh).clone();
-                if let Some(volumes) = relocate_demo_pod(&mut data, &pod_id, &plan, &offer) {
+                if let Some(volumes) = relocate_demo_pod(&mut data, pod_id.as_str(), &plan, &offer)
+                {
                     let _ = volumes;
                 } else {
                     self.live.transfers.pod_migration = None;
@@ -964,14 +975,11 @@ impl App {
                 }
                 self.live.transfers.pod_migration = None;
                 self.live.busy = false;
-                self.live.notice = Some(Notice::Relocated {
-                    pod: pod_id,
-                    volumes,
-                });
+                self.live.notice = Some(relocated(pod_id, volumes));
                 Some(Task::none())
             }
-            Event::MigrateVolume(id) => {
-                if self.live.transfers.volume_busy(id) {
+            Event::VolumeMigration(VolumeMigrationEvent::Open(id)) => {
+                if self.live.transfers.volume_busy(id.as_str()) {
                     return Some(Task::none());
                 }
                 self.live.editor = None;
@@ -980,17 +988,19 @@ impl App {
                 self.live.transfers.volume_migration = Some(VolumeMigration::loading(id.clone()));
                 self.live.busy = true;
                 self.live.notice = None;
-                let account = self.accounts.session.as_ref()?.account.id.clone();
+                let account = AccountId::from(&self.accounts.session.as_ref()?.account.id);
                 let fresh = snapshot.clone();
-                Some(self.update_live(Event::VolumeMigrationLoaded {
-                    account,
-                    base: snapshot,
-                    volume: id.clone(),
-                    fresh,
-                    centers: Ok(centers()),
-                }))
+                Some(
+                    self.update_live(Event::VolumeMigration(VolumeMigrationEvent::Loaded {
+                        account,
+                        base: snapshot,
+                        volume: id.clone(),
+                        fresh,
+                        centers: Ok(centers()),
+                    })),
+                )
             }
-            Event::ConfirmVolumeMigration => {
+            Event::VolumeMigration(VolumeMigrationEvent::Confirm) => {
                 let Some(dialog) = self.live.transfers.volume_migration.as_ref() else {
                     return Some(Task::none());
                 };
@@ -1012,16 +1022,18 @@ impl App {
                 if let Ok(volumes) = &mut data.volumes
                     && let Some(volume) = volumes.iter_mut().find(|volume| volume.id == volume_id)
                 {
-                    volume.location = target.clone();
+                    volume.location.clone_from(&target);
                 }
                 if let Some(session) = self.accounts.session.as_mut() {
                     session.snapshot = Some(Arc::new(data));
                 }
                 self.live.transfers.volume_migration = None;
                 self.live.busy = false;
+                // The demo moves the volume in place and names its new data
+                // center where a real migration names the new volume.
                 self.live.notice = Some(Notice::VolumeMigrated {
                     source: volume_id,
-                    target,
+                    target: VolumeId::from(target),
                 });
                 Some(Task::none())
             }

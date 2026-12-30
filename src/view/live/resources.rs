@@ -7,9 +7,11 @@ use crate::{
     App, Msg,
     accounts::Error,
     design::{GOLD, GREEN, MUTED, RED},
+    domain::{PodId, PodStatus, VolumeId},
     live::{
-        Draft, Event, Tab,
-        starts::{Message, State, msg},
+        AccessEvent, CatalogEvent, Draft, EditorEvent, Event, PodMigrationEvent, Tab,
+        VolumeMigrationEvent,
+        starts::{Message, PodLogs, State, msg},
     },
 };
 use iced::{
@@ -20,7 +22,9 @@ use iced::{
 use runpod_cockpit::runpod::{Snapshot, operations::Action, start::Failure};
 
 fn msg_cancel(id: &str) -> Msg {
-    Msg::Live(Event::CancelRelocation(id.to_owned()))
+    Msg::Live(Event::PodMigration(PodMigrationEvent::Cancel(PodId::from(
+        id,
+    ))))
 }
 
 impl App {
@@ -32,7 +36,7 @@ impl App {
                 pick_list(
                     self.live.identities.choices.as_slice(),
                     Some(self.live.identities.selected),
-                    |identity| Msg::Live(Event::Identity(identity))
+                    |identity| Msg::Live(Event::Access(AccessEvent::Identity(identity)))
                 )
                 .padding(8),
                 gap(),
@@ -48,12 +52,12 @@ impl App {
             Ok(pods) if pods.is_empty() => list = list.push(text(labels.empty)),
             Ok(pods) => {
                 for pod in pods {
-                    let id = &pod.id;
+                    let id = pod.id.as_str();
                     let gpu = pod
                         .gpu
                         .as_ref()
                         .map_or_else(|| "CPU".into(), |gpu| format!("{} × {}", gpu.count, gpu.id));
-                    let running = pod.status == "RUNNING";
+                    let running = PodStatus::of(pod) == PodStatus::Running;
                     let ready = self.live.ready(pod);
                     let watch = self.live.monitors.get(id);
                     let failed = watch.is_some_and(|w| w.progress.last_error.is_some()) && !ready;
@@ -82,8 +86,14 @@ impl App {
                     let action = |action| {
                         (!self.live.transfers.busy(id)
                             && pod.permits(action)
-                            && !(action == Action::Start && job.is_some_and(|j| j.active())))
-                        .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
+                            && !(action == Action::Start
+                                && job.is_some_and(crate::live::starts::Job::active)))
+                        .then(|| {
+                            Msg::Live(Event::Editor(EditorEvent::Open(Draft::Pod(
+                                PodId::from(id),
+                                action,
+                            ))))
+                        })
                     };
                     let ssh = ready && pod.proxy_user().is_some();
                     let buttons = row![
@@ -92,18 +102,27 @@ impl App {
                         btn(labels.restart, action(Action::Restart)),
                         btn(
                             labels.rename,
-                            (!self.live.transfers.busy(id))
-                                .then(|| Msg::Live(Event::Open(Draft::Rename(id.clone()))))
+                            (!self.live.transfers.busy(id)).then(|| Msg::Live(Event::Editor(
+                                EditorEvent::Open(Draft::Rename(PodId::from(id)))
+                            )))
                         ),
                         btn(
                             labels.migrate_pod,
-                            (!self.live.transfers.busy(id))
-                                .then(|| Msg::Live(Event::MigratePod(id.clone())))
+                            (!self.live.transfers.busy(id)).then(|| Msg::Live(
+                                Event::PodMigration(PodMigrationEvent::Open(PodId::from(id)))
+                            ))
                         ),
-                        btn("SSH", ssh.then(|| Msg::Live(Event::Shell(id.clone())))),
+                        btn(
+                            "SSH",
+                            ssh.then(|| Msg::Live(Event::Access(AccessEvent::Shell(PodId::from(
+                                id
+                            )))))
+                        ),
                         btn(
                             labels.copy_ssh,
-                            ssh.then(|| Msg::Live(Event::Copy(id.clone())))
+                            ssh.then(|| Msg::Live(Event::Access(AccessEvent::Copy(PodId::from(
+                                id
+                            )))))
                         ),
                         btn(labels.delete, action(Action::Terminate)).style(danger)
                     ]
@@ -120,12 +139,8 @@ impl App {
                         .color(MUTED),
                     ]
                     .spacing(11);
-                    if running
-                        || matches!(
-                            pod.status.as_str(),
-                            "PROVISIONING" | "STARTING" | "RESTARTING" | "ERROR"
-                        )
-                    {
+                    let status = PodStatus::of(pod);
+                    if status.is_active() || status == PodStatus::Error {
                         let (status, ink) = if ready {
                             (labels.container_ready, GREEN)
                         } else if failed {
@@ -182,8 +197,11 @@ impl App {
                         );
                     }
                     card = card.push(buttons).push(
-                        btn(labels.system_events, Some(msg(Message::Logs(id.clone()))))
-                            .padding([5, 9]),
+                        btn(
+                            labels.system_events,
+                            Some(msg(Message::Logs(PodId::from(id)))),
+                        )
+                        .padding([5, 9]),
                     );
                     if ready {
                         let ports = pod.http_ports();
@@ -195,7 +213,10 @@ impl App {
                                 links = links.push(
                                     btn_owned(
                                         format!(":{port} ↗"),
-                                        Some(Msg::Live(Event::OpenEndpoint(id.clone(), port))),
+                                        Some(Msg::Live(Event::Access(AccessEvent::OpenEndpoint(
+                                            PodId::from(id),
+                                            port,
+                                        )))),
                                     )
                                     .padding([5, 10]),
                                 );
@@ -253,29 +274,14 @@ impl App {
                             }
                             None => labels.preparing.to_owned(),
                         };
-                        let mut detail = format!("{}: {stage_text}", labels.relocation);
-                        if progress.files_total > 0 {
-                            detail.push_str(&format!(
-                                " · {}: {}/{} · {:.1}/{:.1} MB",
-                                labels.files,
-                                progress.files_done,
-                                progress.files_total,
-                                progress.bytes_done as f64 / 1_048_576.0,
-                                progress.bytes_total as f64 / 1_048_576.0
-                            ));
-                            if progress.verifying {
-                                detail.push_str(" · ✓");
-                            }
-                            if !progress.current.is_empty() {
-                                detail.push_str(&format!(" · {}", progress.current));
-                            }
-                        }
+                        let detail =
+                            super::migration::transfer_detail(labels, &stage_text, &progress);
                         card = card.push(text(detail).color(self.design.colors().accent).size(14));
                         card = card
                             .push(row![btn(labels.cancel_transfer, Some(msg_cancel(id)))])
                             .spacing(8);
                     }
-                    if let Some((target, lines)) = &self.live.starts.logs
+                    if let Some(PodLogs { pod: target, lines }) = &self.live.starts.logs
                         && target == id
                     {
                         let detail = if let Some(w) = watch.filter(|w| !w.lines.is_empty()) {
@@ -356,7 +362,7 @@ impl App {
             } else {
                 labels.close
             };
-            line = line.push(btn(label, Some(msg(Message::Cancel(id.to_owned())))));
+            line = line.push(btn(label, Some(msg(Message::Cancel(PodId::from(id))))));
         }
         Some(line.into())
     }
@@ -367,7 +373,9 @@ impl App {
             gap(),
             btn(
                 labels.create_volume,
-                (!self.live.centers.is_empty()).then_some(Msg::Live(Event::Open(Draft::NewVolume)))
+                (!self.live.centers.is_empty()).then_some(Msg::Live(Event::Editor(
+                    EditorEvent::Open(Draft::NewVolume)
+                )))
             )
             .style(primary)
         ]]
@@ -377,7 +385,7 @@ impl App {
             Ok(volumes) if volumes.is_empty() => list = list.push(text(labels.empty)),
             Ok(volumes) => {
                 for volume in volumes {
-                    let id = &volume.id;
+                    let id = volume.id.as_str();
                     let attached = snapshot.attached(id);
                     let mut title = row![
                         text(&volume.name).size(19).width(Fill),
@@ -394,24 +402,36 @@ impl App {
                             .width(Fill),
                         btn(
                             labels.gpu_finder,
-                            Some(Msg::Live(Event::FindGpus(volume.location.clone())))
+                            Some(Msg::Live(Event::Catalog(CatalogEvent::FindGpus(
+                                volume.location.clone()
+                            ))))
                         ),
                         btn(
                             labels.migrate_volume,
-                            (!self.live.transfers.volume_busy(id))
-                                .then(|| Msg::Live(Event::MigrateVolume(id.clone())))
+                            (!self.live.transfers.volume_busy(id)).then(|| Msg::Live(
+                                Event::VolumeMigration(VolumeMigrationEvent::Open(VolumeId::from(
+                                    id
+                                )))
+                            ))
                         ),
                         btn(
                             labels.edit_volume,
-                            (!self.live.transfers.volume_busy(id))
-                                .then(|| Msg::Live(Event::Open(Draft::EditVolume(id.clone()))))
+                            (!self.live.transfers.volume_busy(id)).then(|| {
+                                Msg::Live(Event::Editor(EditorEvent::Open(Draft::EditVolume(
+                                    VolumeId::from(id),
+                                ))))
+                            })
                         ),
                         btn(
                             labels.delete,
                             (!attached
                                 && !self.live.transfers.volume_busy(id)
                                 && snapshot.pods.is_ok())
-                            .then(|| Msg::Live(Event::Open(Draft::DeleteVolume(id.clone()))))
+                            .then(|| {
+                                Msg::Live(Event::Editor(EditorEvent::Open(Draft::DeleteVolume(
+                                    VolumeId::from(id),
+                                ))))
+                            })
                         )
                         .style(danger)
                     ]
