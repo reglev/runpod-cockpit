@@ -10,14 +10,14 @@ use runpod_cockpit::{
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Screen {
+pub(crate) enum Screen {
     Setup,
     Dashboard,
     Demo,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Error {
+pub(crate) enum Error {
     Config(runpodctl::Error),
     Api(runpod::Error),
     Vault(vault::Error),
@@ -48,14 +48,14 @@ fn auto_target(preference: &str, saved: &[Account], config: bool) -> Option<Auto
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Source {
+pub(crate) enum Source {
     Temporary,
     Vault,
     Runpodctl,
 }
 
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     Name(String),
     Key(Secret),
     Reveal,
@@ -79,21 +79,21 @@ pub enum Event {
 }
 
 #[derive(Default)]
-pub struct Form {
+pub(crate) struct Form {
     pub name: String,
     pub key: Secret,
     pub revealed: bool,
     pub verified: Option<Identity>,
 }
 
-pub struct Session {
+pub(crate) struct Session {
     pub account: Account,
     pub source: Source,
     pub(crate) client: Runpod,
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
-pub struct Accounts {
+pub(crate) struct Accounts {
     pub screen: Screen,
     pub saved: Vec<Account>,
     pub config_available: bool,
@@ -106,7 +106,7 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let saved = vault::accounts();
         let config_available = runpodctl::available();
         let accounts = saved.as_ref().map_or(&[][..], Vec::as_slice);
@@ -127,7 +127,7 @@ impl Accounts {
         }
     }
 
-    pub fn verified_account(&self) -> Option<Account> {
+    pub(crate) fn verified_account(&self) -> Option<Account> {
         let identity = self.form.verified.as_ref()?;
         let name = self.form.name.trim();
         if name.is_empty()
@@ -145,7 +145,7 @@ impl Accounts {
 
     /// Called once after startup. Never runs after a manual disconnect or in
     /// the demo, so switching connections stays under user control.
-    pub fn auto_connect(&mut self) -> Task<Event> {
+    pub(crate) fn auto_connect(&mut self) -> Task<Event> {
         if self.busy || self.session.is_some() || self.screen != Screen::Setup {
             self.connecting = false;
             return Task::none();
@@ -211,7 +211,7 @@ impl Accounts {
         )
     }
 
-    pub fn update(&mut self, event: Event) -> Task<Event> {
+    pub(crate) fn update(&mut self, event: Event) -> Task<Event> {
         // One outstanding task at a time. Input cannot change between checking a
         // key and receiving the identity associated with that exact key.
         let response = matches!(
@@ -305,7 +305,7 @@ impl Accounts {
             }
             Event::Removed(Ok(list)) => self.saved = list,
             Event::Removed(Err(error)) | Event::Saved(Err(error)) => {
-                self.error = Some(Error::Vault(error))
+                self.error = Some(Error::Vault(error));
             }
             Event::Refresh => return self.refresh(),
             Event::Loaded(snapshot) => {

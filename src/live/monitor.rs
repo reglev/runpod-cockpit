@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub struct Watch {
+pub(crate) struct Watch {
     started: Option<String>,
     token: Option<Arc<()>>,
     next: Option<Instant>,
@@ -20,7 +20,7 @@ pub struct Watch {
 }
 
 #[derive(Debug, Clone)]
-pub struct Sample {
+pub(crate) struct Sample {
     id: String,
     token: Arc<()>,
     previous: String,
@@ -29,7 +29,7 @@ pub struct Sample {
 }
 
 impl Dashboard {
-    pub fn ready(&self, pod: &Pod) -> bool {
+    pub(crate) fn ready(&self, pod: &Pod) -> bool {
         pod.status == "RUNNING"
             && self
                 .monitors

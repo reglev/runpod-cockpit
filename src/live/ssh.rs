@@ -9,7 +9,7 @@ use std::{
 
 /// Only known identity names cross the process boundary. OpenSSH reads the key.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Identity {
+pub(crate) enum Identity {
     Runpodctl,
     Legacy,
     OpenSsh,
@@ -54,7 +54,7 @@ impl fmt::Display for Identity {
     }
 }
 
-pub struct Identities {
+pub(crate) struct Identities {
     pub choices: Vec<Identity>,
     pub selected: Identity,
 }
@@ -128,7 +128,7 @@ pub(crate) fn run_console(user: &str, key: &str) {
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => (),
-            _ = async {
+            () = async {
                 let (done, enter) = tokio::sync::oneshot::channel();
                 eprintln!("{}", labels.close_console);
                 std::thread::spawn(move || {
@@ -159,7 +159,7 @@ fn launch(user: &str, key: &str) -> io::Result<Child> {
             .args(["--ssh-console", user, key])
             .spawn()
         {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             result => return result,
         }
     }

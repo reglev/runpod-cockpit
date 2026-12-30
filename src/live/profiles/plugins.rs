@@ -15,7 +15,7 @@ const FILE: &str = "plugins.json";
 type Registry = BTreeMap<String, Vec<Plugin>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Plugin {
+pub(crate) struct Plugin {
     pub id: String,
     pub name: String,
     pub source: PathBuf,
@@ -23,7 +23,7 @@ pub struct Plugin {
     family: String,
 }
 impl Plugin {
-    pub fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> Kind {
         if self.family == "comfyui" {
             Kind::Comfyui
         } else {
@@ -33,7 +33,7 @@ impl Plugin {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct Choice(pub usize, pub String);
+pub(crate) struct Choice(pub usize, pub String);
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)
@@ -100,7 +100,7 @@ fn discover(roots: &[PathBuf]) -> Vec<Plugin> {
             if let Some(p) = manifest(&dir)
                 && seen.insert(p.source.clone())
             {
-                found.push(p)
+                found.push(p);
             }
         }
     }
@@ -126,13 +126,13 @@ fn roots() -> Vec<PathBuf> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
+pub(crate) enum Error {
     Invalid,
     NotEmpty,
     Io,
 }
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     Open,
     Close,
     Source(String),
@@ -146,12 +146,12 @@ pub enum Event {
     Remove(usize),
 }
 #[derive(Default)]
-pub struct Plugins {
+pub(crate) struct Plugins {
     pub saved: Vec<Plugin>,
     pub dialog: Option<Dialog>,
 }
 #[derive(Default)]
-pub struct Dialog {
+pub(crate) struct Dialog {
     token: Arc<()>,
     pub source: String,
     pub destination: String,
@@ -168,7 +168,7 @@ fn read() -> Result<Registry, Error> {
     serde_json::from_str(&text).map_err(|_| Error::Io)
 }
 impl Plugins {
-    pub fn load(account: &str) -> Self {
+    pub(crate) fn load(account: &str) -> Self {
         Self {
             saved: read()
                 .unwrap_or_default()
@@ -191,12 +191,12 @@ impl Plugins {
     }
 }
 
-fn install(source: String, destination: String) -> Result<Plugin, Error> {
+fn install(source: &str, destination: &str) -> Result<Plugin, Error> {
     if source.trim().is_empty() || destination.trim().is_empty() {
         return Err(Error::Invalid);
     }
-    let mut plugin = manifest(Path::new(&source)).ok_or(Error::Invalid)?;
-    let target = std::path::absolute(&destination).map_err(|_| Error::Invalid)?;
+    let mut plugin = manifest(Path::new(source)).ok_or(Error::Invalid)?;
+    let target = std::path::absolute(destination).map_err(|_| Error::Invalid)?;
     plugin.workspace =
         workspace::install(&plugin.source, &target, plugin.kind()).map_err(Error::from)?;
     Ok(plugin)
@@ -213,7 +213,7 @@ impl From<workspace::Error> for Error {
 }
 
 impl Browser {
-    fn use_plugin(&mut self, p: Plugin) -> Task<Message> {
+    fn use_plugin(&mut self, p: &Plugin) -> Task<Message> {
         self.cancel_status_check();
         self.plugins.dialog = None;
         self.kind = p.kind();
@@ -232,7 +232,7 @@ impl Browser {
             && self.plugins.dialog.is_none()
             && let Some(plugin) = self.plugins.saved.get(index).cloned()
         {
-            return self.use_plugin(plugin);
+            return self.use_plugin(&plugin);
         }
         if matches!(event, Event::Open) && self.plugins.dialog.is_none() {
             self.cancel_status_check();
@@ -289,9 +289,9 @@ impl Browser {
                     d.error = None;
                     let value = path.to_string_lossy().into_owned();
                     if destination {
-                        d.destination = value
+                        d.destination = value;
                     } else {
-                        d.source = value
+                        d.source = value;
                     }
                 }
             }
@@ -303,7 +303,7 @@ impl Browser {
                 let destination = d.destination.clone();
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || install(source, destination))
+                        tokio::task::spawn_blocking(move || install(&source, &destination))
                             .await
                             .unwrap_or(Err(Error::Io))
                     },
@@ -322,14 +322,14 @@ impl Browser {
                             self.plugins.saved = old;
                             self.plugins.dialog.as_mut().unwrap().error = Some(Error::Io);
                         } else {
-                            return self.use_plugin(plugin);
+                            return self.use_plugin(&plugin);
                         }
                     }
                 }
             }
             Event::Use(index) => {
                 if let Some(p) = self.plugins.saved.get(index).cloned() {
-                    return self.use_plugin(p);
+                    return self.use_plugin(&p);
                 }
             }
             Event::Remove(index) if index < self.plugins.saved.len() => {

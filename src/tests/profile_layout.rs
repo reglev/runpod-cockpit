@@ -95,7 +95,7 @@ fn profiles_app_with_pods(language: Language, pods: Vec<runpod_cockpit::runpod::
 }
 
 fn screen(app: &App, size: Size) -> iced_test::Simulator<'_, Msg> {
-    iced_test::Simulator::with_size(Default::default(), size, app.view())
+    iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
 }
 
 fn assert_on_screen<T: iced_test::selector::Bounded>(

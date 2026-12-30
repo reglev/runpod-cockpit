@@ -8,10 +8,10 @@ pub(crate) mod relocate;
 pub(crate) mod ssh;
 pub(crate) mod starts;
 use crate::{App, Msg, accounts};
-pub use editor::{Draft, Edit, Form};
-pub use gpu::{Filter, Finder, Sort};
+pub(crate) use editor::{Draft, Edit, Form};
+pub(crate) use gpu::{Filter, Finder, Sort};
 use iced::Task;
-pub use images::{ImageEvent, ImagePicker};
+pub(crate) use images::{ImageEvent, ImagePicker};
 use relocate::{
     PodMigration, PodStage, VolumeDialogStage, VolumeFailure, VolumeMigration, offer_block,
 };
@@ -24,7 +24,7 @@ use runpod_cockpit::runpod::{
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Tab {
+pub(crate) enum Tab {
     #[default]
     Overview,
     Pods,
@@ -34,7 +34,7 @@ pub enum Tab {
 }
 
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     ProfileSnapshot(
         Arc<()>,
         Arc<Snapshot>,
@@ -111,7 +111,7 @@ pub enum Event {
     ),
 }
 
-pub enum Notice {
+pub(crate) enum Notice {
     Failure(Error),
     Success(Option<String>),
     ShellError,
@@ -140,7 +140,7 @@ pub enum Notice {
 }
 
 #[derive(Default)]
-pub struct Dashboard {
+pub(crate) struct Dashboard {
     pub profiles: profiles::Browser,
     pub monitors: std::collections::BTreeMap<String, monitor::Watch>,
     pub starts: starts::Jobs,
@@ -270,11 +270,11 @@ impl App {
                 return Task::none();
             }
             Event::S3Loaded(id, result) => {
-                if !self
+                if self
                     .accounts
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.account.id == id)
+                    .is_none_or(|s| s.account.id != id)
                     || self.live.transfers.s3_secret.is_some()
                 {
                     return Task::none();
@@ -294,11 +294,11 @@ impl App {
                 return Task::none();
             }
             Event::S3Saved(id, result) => {
-                if !self
+                if self
                     .accounts
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.account.id == id)
+                    .is_none_or(|s| s.account.id != id)
                 {
                     return Task::none();
                 }
@@ -581,7 +581,7 @@ impl App {
             }
             Event::Centers(Ok(centers)) => live.centers = centers,
             Event::Centers(Err(error)) | Event::Offers(Err(error)) => {
-                live.notice = Some(Notice::Failure(error))
+                live.notice = Some(Notice::Failure(error));
             }
             Event::Open(draft) => {
                 if matches!(&draft, Draft::Pod(id, _) | Draft::Rename(id) if live.transfers.busy(id))
@@ -590,7 +590,7 @@ impl App {
                 }
                 live.transfers.pod_migration = None;
                 live.transfers.volume_migration = None;
-                live.editor = Form::new(draft, &snapshot, &live.finder.offers, &live.centers)
+                live.editor = Form::new(draft, &snapshot, &live.finder.offers, &live.centers);
             }
             Event::Cancel => {
                 live.editor = None;
@@ -808,46 +808,47 @@ impl App {
                         dialog.stage = PodStage::Failed;
                         dialog.error = Some(*error);
                     }
-                    Ok(pods) => match pods.iter().find(|item| item.id == pod) {
-                        Some(pod_data) => match plan {
-                            Some(plan) => {
-                                let plan = *plan;
-                                dialog.plan = Some(plan.clone());
-                                match offers {
-                                    Ok(offers) => {
-                                        load_s3 = !plan.mounts.is_empty();
-                                        dialog.offers = Some(offers);
-                                        dialog.stage = PodStage::Choose;
+                    Ok(pods) => {
+                        if let Some(pod_data) = pods.iter().find(|item| item.id == pod) {
+                            match plan {
+                                Some(plan) => {
+                                    let plan = *plan;
+                                    dialog.plan = Some(plan.clone());
+                                    match offers {
+                                        Ok(offers) => {
+                                            load_s3 = !plan.mounts.is_empty();
+                                            dialog.offers = Some(offers);
+                                            dialog.stage = PodStage::Choose;
+                                        }
+                                        Err(error) => {
+                                            dialog.stage = PodStage::Failed;
+                                            dialog.error = Some(error);
+                                        }
                                     }
-                                    Err(error) => {
+                                }
+                                None => {
+                                    if !matches!(pod_data.status.as_str(), "EXITED" | "ERROR") {
+                                        dialog.stage = PodStage::StopFirst {
+                                            can_stop: pod_data.permits(Action::Stop),
+                                        };
+                                    } else if pod_data
+                                        .mounts
+                                        .as_ref()
+                                        .is_some_and(|mounts| !mounts.network.is_empty())
+                                        && let Err(error) = &fresh.volumes
+                                    {
                                         dialog.stage = PodStage::Failed;
-                                        dialog.error = Some(error);
+                                        dialog.error = Some(*error);
+                                    } else {
+                                        dialog.stage = PodStage::Unavailable;
                                     }
                                 }
                             }
-                            None => {
-                                if !matches!(pod_data.status.as_str(), "EXITED" | "ERROR") {
-                                    dialog.stage = PodStage::StopFirst {
-                                        can_stop: pod_data.permits(Action::Stop),
-                                    };
-                                } else if pod_data
-                                    .mounts
-                                    .as_ref()
-                                    .is_some_and(|mounts| !mounts.network.is_empty())
-                                    && let Err(error) = &fresh.volumes
-                                {
-                                    dialog.stage = PodStage::Failed;
-                                    dialog.error = Some(*error);
-                                } else {
-                                    dialog.stage = PodStage::Unavailable;
-                                }
-                            }
-                        },
-                        None => {
+                        } else {
                             dialog.stage = PodStage::Failed;
                             dialog.error = Some(Error::Conflict);
                         }
-                    },
+                    }
                 }
                 if load_s3 && live.transfers.s3_secret.is_none() && !live.transfers.s3_unavailable {
                     let id = account.clone();

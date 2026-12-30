@@ -1,7 +1,7 @@
 //! Store demo events rather than translated text so language changes preserve history.
 use crate::{Action, App, Content, Language, Motion, Op};
 
-pub enum LogEntry {
+pub(crate) enum LogEntry {
     Initial,
     PreferenceError(String),
     Refreshed,

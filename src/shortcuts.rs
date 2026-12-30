@@ -7,7 +7,7 @@ use crate::{
 use iced::keyboard::{self, Key, Modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Shortcut {
+pub(crate) enum Shortcut {
     Navigate(Tab),
     Refresh,
 }
@@ -33,7 +33,7 @@ impl Shortcut {
         }
     }
 
-    pub fn label(self, language: Language) -> String {
+    pub(crate) fn label(self, language: Language) -> String {
         let modifier = if cfg!(target_os = "macos") {
             "Cmd"
         } else if language == Language::German {
@@ -44,7 +44,7 @@ impl Shortcut {
         format!("{modifier}+{}", self.letter())
     }
 
-    pub fn pressed(event: keyboard::Event) -> Option<Msg> {
+    pub(crate) fn pressed(event: keyboard::Event) -> Option<Msg> {
         let keyboard::Event::KeyPressed {
             key: Key::Character(key),
             modifiers,
@@ -63,7 +63,7 @@ impl Shortcut {
             .map(Msg::Shortcut)
     }
 
-    pub fn action(self, app: &App) -> Option<Msg> {
+    pub(crate) fn action(self, app: &App) -> Option<Msg> {
         if app.accounts.busy
             || app.live.busy
             || app.live.editor.is_some()

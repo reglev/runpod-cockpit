@@ -82,7 +82,8 @@ impl App {
                     let action = |action| {
                         (!self.live.transfers.busy(id)
                             && pod.permits(action)
-                            && !(action == Action::Start && job.is_some_and(|j| j.active())))
+                            && !(action == Action::Start
+                                && job.is_some_and(crate::live::starts::Job::active)))
                         .then(|| Msg::Live(Event::Open(Draft::Pod(id.clone(), action))))
                     };
                     let ssh = ready && pod.proxy_user().is_some();
@@ -253,23 +254,8 @@ impl App {
                             }
                             None => labels.preparing.to_owned(),
                         };
-                        let mut detail = format!("{}: {stage_text}", labels.relocation);
-                        if progress.files_total > 0 {
-                            detail.push_str(&format!(
-                                " · {}: {}/{} · {:.1}/{:.1} MB",
-                                labels.files,
-                                progress.files_done,
-                                progress.files_total,
-                                progress.bytes_done as f64 / 1_048_576.0,
-                                progress.bytes_total as f64 / 1_048_576.0
-                            ));
-                            if progress.verifying {
-                                detail.push_str(" · ✓");
-                            }
-                            if !progress.current.is_empty() {
-                                detail.push_str(&format!(" · {}", progress.current));
-                            }
-                        }
+                        let detail =
+                            super::migration::transfer_detail(labels, &stage_text, &progress);
                         card = card.push(text(detail).color(self.design.colors().accent).size(14));
                         card = card
                             .push(row![btn(labels.cancel_transfer, Some(msg_cancel(id)))])

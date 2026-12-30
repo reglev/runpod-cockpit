@@ -214,7 +214,7 @@ impl App {
         actions.push(gap()).push(submit).into()
     }
 
-    fn replacement_picker<'a>(&'a self) -> Ui<'a> {
+    fn replacement_picker(&self) -> Ui<'_> {
         let labels = self.language.labels();
         let colors = self.design.colors();
         let transfers = &self.live.transfers;

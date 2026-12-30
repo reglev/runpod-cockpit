@@ -14,10 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DEFAULT_SECONDS: u64 = 30;
+pub(crate) const DEFAULT_SECONDS: u64 = 30;
 
 #[derive(Clone, Debug)]
-pub enum Message {
+pub(crate) enum Message {
     Retry(bool),
     Delay(u64),
     Begin(String, bool),
@@ -30,11 +30,11 @@ pub enum Message {
     Logged(String, Result<Vec<String>, Error>),
 }
 
-pub fn msg(message: Message) -> Msg {
+pub(crate) fn msg(message: Message) -> Msg {
     Msg::PodStart(message)
 }
 
-pub struct Jobs {
+pub(crate) struct Jobs {
     pub retry: bool,
     pub seconds: u64,
     pub jobs: BTreeMap<String, Job>,
@@ -53,11 +53,11 @@ impl Default for Jobs {
 }
 
 impl Jobs {
-    pub fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.jobs.values().any(|job| job.next().is_some())
     }
 
-    pub fn due(&self, now: Instant) -> Option<Message> {
+    pub(crate) fn due(&self, now: Instant) -> Option<Message> {
         self.jobs
             .iter()
             .filter_map(|(id, job)| Some((job.next()?, id)))
@@ -67,7 +67,7 @@ impl Jobs {
     }
 }
 
-pub struct Job {
+pub(crate) struct Job {
     pub migration: Option<Plan>,
     pub attempt: u32,
     pub state: State,
@@ -77,7 +77,7 @@ pub struct Job {
     original_status: String,
 }
 
-pub enum State {
+pub(crate) enum State {
     Migrated(String),
     PriceLimit(f64),
     Sending,
@@ -109,7 +109,7 @@ impl Job {
         }
     }
 
-    pub fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.next().is_some() || matches!(self.state, State::Sending)
     }
 
@@ -214,7 +214,7 @@ impl App {
                 let Some(job) = jobs.jobs.get_mut(&id) else {
                     return Task::none();
                 };
-                if !job.next().is_some_and(|at| at <= now) {
+                if job.next().is_none_or(|at| at > now) {
                     return Task::none();
                 }
                 let retry = matches!(job.state, State::Waiting(..));

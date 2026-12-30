@@ -107,8 +107,11 @@ fn send(app: &mut App, messages: impl IntoIterator<Item = Msg>) {
 }
 
 fn click(app: &mut App, label: &'static str) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(860., 640.),
+        app.view(),
+    );
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(!messages.is_empty(), "No action for {label}");
@@ -116,8 +119,11 @@ fn click(app: &mut App, label: &'static str) {
 }
 
 fn click_offline(app: &mut App, label: &'static str) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(860., 640.),
+        app.view(),
+    );
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(!messages.is_empty(), "No action for {label}");
@@ -326,8 +332,11 @@ fn empty_lane_space_navigates_to_the_matching_live_section() {
     );
     for (x, tab) in [(130., live::Tab::Pods), (690., live::Tab::Volumes)] {
         app.live.tab = live::Tab::Overview;
-        let mut ui =
-            iced_test::Simulator::with_size(Default::default(), Size::new(860., 640.), app.view());
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(860., 640.),
+            app.view(),
+        );
         ui.point_at(iced::Point::new(x, 550.));
         ui.simulate(iced_test::simulator::click());
         let messages = ui.into_messages().collect::<Vec<_>>();

@@ -11,7 +11,7 @@ use crate::{
     accounts::{Event, Screen},
     design::{self, Art, GOLD, INK, MUTED, RED},
 };
-use components::{badge, btn, danger, gap, open, panel, primary};
+use components::{badge, btn, danger, gap, panel, primary};
 use iced::{
     Alignment::Center,
     Color, Element, Fill, FillPortion, Font, border, color,
@@ -25,7 +25,7 @@ use status::Banner;
 type Ui<'a> = Element<'a, Msg>;
 
 impl App {
-    pub fn view(&self) -> Ui<'_> {
+    pub(crate) fn view(&self) -> Ui<'_> {
         match self.accounts.screen {
             Screen::Setup => {
                 return if self.accounts.connecting {
@@ -176,7 +176,7 @@ impl App {
             .spacing(5)
             .width(Fill),
             container(badge(p.engine, c.accent)).padding([6, 0]),
-            btn(labels.rename, open(Dialog::Rename)),
+            btn(labels.rename, Some(Msg::Open(Dialog::Rename))),
             btn(labels.reload, Some(Msg::Refresh))
         ]
         .align_y(iced::Alignment::End)

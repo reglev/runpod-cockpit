@@ -4,8 +4,11 @@ use runpod_cockpit::runpod::catalog::{Cloud, Location, Offer, Stock};
 use std::sync::Arc;
 
 fn capture(app: &App, name: &str, height: f32) {
-    let mut ui =
-        iced_test::Simulator::with_size(Default::default(), Size::new(1180., height), app.view());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(1180., height),
+        app.view(),
+    );
     let dir = tempfile::tempdir().unwrap();
     ui.snapshot(&app.design.theme())
         .unwrap()

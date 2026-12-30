@@ -1,8 +1,8 @@
 //! In-memory fixtures for the UI review. No CLI calls or project file access.
-pub const GROUPS: [&str; 2] = ["LLM", "ComfyUI"];
+pub(crate) const GROUPS: [&str; 2] = ["LLM", "ComfyUI"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Op {
+pub(crate) enum Op {
     Start,
     Stop,
     Restart,
@@ -12,19 +12,19 @@ pub enum Op {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pod {
+pub(crate) enum Pod {
     Running,
     Stopped,
     Missing,
     Offline,
 }
 impl Pod {
-    pub fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         matches!(self, Self::Running | Self::Offline)
     }
 }
 
-pub struct Profile {
+pub(crate) struct Profile {
     pub name: String,
     pub group: &'static str,
     pub engine: &'static str,
@@ -33,13 +33,13 @@ pub struct Profile {
     pub pod: Pod,
     pub hourly: f32,
 }
-pub struct Volume {
+pub(crate) struct Volume {
     pub name: &'static str,
     pub dc: &'static str,
     pub gb: Option<u32>,
 }
 
-pub struct Demo {
+pub(crate) struct Demo {
     pub profiles: Vec<Profile>,
     pub volumes: Vec<Volume>,
     pub current: usize,
@@ -121,12 +121,12 @@ impl Default for Demo {
             profiles,
             volumes,
             current: 0,
-            last_by_group: Default::default(),
+            last_by_group: std::collections::HashMap::default(),
         }
     }
 }
 impl Demo {
-    pub fn metrics(&self) -> [f32; 4] {
+    pub(crate) fn metrics(&self) -> [f32; 4] {
         let rate: f32 = self
             .profiles
             .iter()
@@ -137,12 +137,12 @@ impl Demo {
         [124.58, rate * 2., rate, 250.]
     }
 
-    pub fn can_start_profile(&self) -> bool {
+    pub(crate) fn can_start_profile(&self) -> bool {
         let p = self.profile();
         !p.pod.active() && self.volumes[p.volume].gb.is_some()
     }
 
-    pub fn permits(&self, op: Op, selected: &[usize]) -> bool {
+    pub(crate) fn permits(&self, op: Op, selected: &[usize]) -> bool {
         if selected.is_empty() && op != Op::Switch {
             return false;
         }
@@ -170,7 +170,7 @@ impl Demo {
     }
 
     /// Validate the entire selection before changing any item.
-    pub fn execute(&mut self, op: Op, selected: &[usize]) -> Result<(), &'static str> {
+    pub(crate) fn execute(&mut self, op: Op, selected: &[usize]) -> Result<(), &'static str> {
         if !self.permits(op, selected) {
             return Err("Invalid selection");
         }
@@ -200,31 +200,31 @@ impl Demo {
         Ok(())
     }
 
-    pub fn profile(&self) -> &Profile {
+    pub(crate) fn profile(&self) -> &Profile {
         &self.profiles[self.current]
     }
 
-    pub fn last_profile(&self, group: &str) -> Option<usize> {
+    pub(crate) fn last_profile(&self, group: &str) -> Option<usize> {
         self.last_by_group
             .get(group)
             .copied()
             .or_else(|| self.profiles.iter().position(|p| p.group == group))
     }
 
-    pub fn select(&mut self, index: usize) {
+    pub(crate) fn select(&mut self, index: usize) {
         self.current = index;
         self.last_by_group.insert(self.profile().group, index);
     }
 
     /// A running pod can only be reused on the same volume.
-    pub fn active_on_volume(&self) -> Option<usize> {
+    pub(crate) fn active_on_volume(&self) -> Option<usize> {
         self.profiles
             .iter()
             .position(|p| p.pod.active() && p.volume == self.profile().volume)
     }
 
     /// Navigation can cross group boundaries without reusing a pod.
-    pub fn active_navigation_target(&self) -> Option<usize> {
+    pub(crate) fn active_navigation_target(&self) -> Option<usize> {
         if self.profile().pod.active() {
             return None;
         }
@@ -236,12 +236,12 @@ impl Demo {
             })
             .or_else(|| self.profiles.iter().position(|p| p.pod.active()))
     }
-    pub fn resize_cost(&self, i: usize, input: &str) -> Option<(u32, f64)> {
+    pub(crate) fn resize_cost(&self, i: usize, input: &str) -> Option<(u32, f64)> {
         let gb = input.parse::<u32>().ok()?;
         let old = self.volumes[i].gb?;
         (gb > old).then(|| (gb, f64::from(gb - old) * 0.07))
     }
-    pub fn valid_name(&self, input: &str) -> bool {
+    pub(crate) fn valid_name(&self, input: &str) -> bool {
         !input.is_empty()
             && input.len() <= 48
             && !input.starts_with('.')

@@ -26,7 +26,7 @@ const AUTO_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
-pub enum Message {
+pub(crate) enum Message {
     Plugin(plugins::Event),
     Group(Kind),
     Root(String),
@@ -62,48 +62,45 @@ pub enum Message {
     Finished(Arc<()>, Outcome),
 }
 
-pub fn msg(m: Message) -> Msg {
+pub(crate) fn msg(m: Message) -> Msg {
     Msg::Live(Event::Profiles(m))
 }
 
 #[derive(Default, Serialize, Deserialize)]
-pub struct Selection {
+pub(crate) struct Selection {
     pub root: String,
     pub id: Option<String>,
 }
 
 #[derive(Default)]
-pub struct Group {
+pub(crate) struct Group {
     pub selection: Selection,
     pub data: Option<Arc<Catalog>>,
     pub loading: Option<Arc<()>>,
     pub failed: bool,
 }
 
-impl Group {
-    pub fn active_pod<'a>(
-        &'a self,
-        profile: &Profile,
-        snapshot: Option<&'a Snapshot>,
-    ) -> Option<&'a str> {
-        let name = profile.pod_name.as_deref()?;
-        let mut matches = snapshot?
-            .pods
-            .as_ref()
-            .ok()?
-            .iter()
-            .filter(|p| p.name == name && active_status(&p.status));
-        let pod = matches.next()?;
-        matches.next().is_none().then_some(&pod.id)
-    }
+/// The single active pod named by `profile`, or `None` when absent or ambiguous.
+pub(crate) fn active_pod<'a>(profile: &Profile, snapshot: Option<&'a Snapshot>) -> Option<&'a str> {
+    let name = profile.pod_name.as_deref()?;
+    let mut matches = snapshot?
+        .pods
+        .as_ref()
+        .ok()?
+        .iter()
+        .filter(|p| p.name == name && active_status(&p.status));
+    let pod = matches.next()?;
+    matches.next().is_none().then_some(&pod.id)
+}
 
-    pub fn selected(&self) -> Option<&Profile> {
+impl Group {
+    pub(crate) fn selected(&self) -> Option<&Profile> {
         let id = self.selection.id.as_ref()?;
         self.data.as_ref()?.profiles.iter().find(|p| &p.id == id)
     }
 }
 
-pub struct Browser {
+pub(crate) struct Browser {
     pub plugins: plugins::Plugins,
     probe_token: Option<Arc<()>>,
     last_probe: Option<Instant>,
@@ -305,12 +302,12 @@ fn find_conflict(
 }
 
 impl Browser {
-    pub fn mutating(&self) -> bool {
+    pub(crate) fn mutating(&self) -> bool {
         self.running
             .as_ref()
             .is_some_and(|r| r.action != Action::Status)
     }
-    pub fn open(&mut self, account: &str) {
+    pub(crate) fn open(&mut self, account: &str) {
         if self.account.as_deref() == Some(account) {
             return;
         }
@@ -337,7 +334,7 @@ impl Browser {
         };
     }
 
-    pub fn current(&self) -> &Group {
+    pub(crate) fn current(&self) -> &Group {
         match self.kind {
             Kind::Llm => &self.llm,
             Kind::Comfyui => &self.comfy,
@@ -387,7 +384,7 @@ impl Browser {
         }
     }
 
-    pub fn activity(&self) -> crate::design::Activity {
+    pub(crate) fn activity(&self) -> crate::design::Activity {
         use crate::design::Activity;
         if let Some(run) = &self.running
             && run.action != Action::Status
@@ -475,11 +472,7 @@ impl Browser {
         let Some((Kind::Llm, profile, root)) = self.selected_context() else {
             return Task::none();
         };
-        let Some(pod) = self
-            .current()
-            .active_pod(&profile, snapshot)
-            .map(str::to_owned)
-        else {
+        let Some(pod) = active_pod(&profile, snapshot).map(str::to_owned) else {
             return Task::none();
         };
         let token = Arc::new(());
@@ -491,6 +484,7 @@ impl Browser {
     }
 
     fn start_action(&mut self, action: Action, quiet: bool) -> Task<Message> {
+        use runpod_workflows::Action as Native;
         let Some((kind, profile, root)) = self.selected_context() else {
             return Task::none();
         };
@@ -530,7 +524,6 @@ impl Browser {
         if action == Action::Status {
             return Task::done(Message::Inspect(token));
         }
-        use runpod_workflows::Action as Native;
         let action = match action {
             Action::Start => Native::Start,
             Action::Switch => Native::Switch,
@@ -568,7 +561,7 @@ impl Browser {
         });
     }
 
-    pub fn can_confirm(&self) -> bool {
+    pub(crate) fn can_confirm(&self) -> bool {
         match self.pending {
             Some(actions::Confirm::Stop) => self
                 .source
@@ -580,7 +573,7 @@ impl Browser {
         }
     }
 
-    pub fn setup_failed(&self) -> bool {
+    pub(crate) fn setup_failed(&self) -> bool {
         matches!(
             self.outcome,
             Some((_, Err(Failure::Workflow(runpod_workflows::Failure::Setup))))
@@ -640,7 +633,7 @@ impl Browser {
         Task::none()
     }
 
-    pub fn due(&self, now: Instant) -> Option<Message> {
+    pub(crate) fn due(&self, now: Instant) -> Option<Message> {
         if self.plugins.dialog.is_some() {
             return None;
         }
@@ -687,7 +680,11 @@ impl Browser {
         Some(Message::AutoCheck)
     }
 
-    pub fn update(&mut self, message: Message, snapshot: Option<&Snapshot>) -> Task<Message> {
+    pub(crate) fn update(
+        &mut self,
+        message: Message,
+        snapshot: Option<&Snapshot>,
+    ) -> Task<Message> {
         let Some(account) = self.account.clone() else {
             return Task::none();
         };
@@ -947,7 +944,7 @@ impl Browser {
                     self.rename_error = Some(actions::RenameError::Root);
                     return Task::none();
                 }
-                self.rename_value = id.clone();
+                self.rename_value.clone_from(&id);
                 self.renaming = Some(id);
                 self.rename_error = None;
                 self.outcome = None;
@@ -1747,18 +1744,15 @@ mod tests {
         );
         let selected = browser.current().selected().unwrap();
         let active = active_snapshot();
-        assert_eq!(
-            browser.current().active_pod(selected, Some(&active)),
-            Some("pod-active-id")
-        );
+        assert_eq!(active_pod(selected, Some(&active)), Some("pod-active-id"));
 
         let empty = Snapshot {
             pods: Ok(Vec::new()),
             volumes: Ok(Vec::new()),
             balance: Ok(0.0),
         };
-        assert_eq!(browser.current().active_pod(selected, Some(&empty)), None);
-        assert_eq!(browser.current().active_pod(selected, None), None);
+        assert_eq!(active_pod(selected, Some(&empty)), None);
+        assert_eq!(active_pod(selected, None), None);
     }
 
     #[test]
@@ -1787,7 +1781,7 @@ mod tests {
         };
         assert!(root.path().join(".active-conf").is_file());
         assert_eq!(
-            browser.current().active_pod(selected, Some(&snapshot)),
+            active_pod(selected, Some(&snapshot)),
             None,
             ".active-conf alone must not mean the pod is running"
         );

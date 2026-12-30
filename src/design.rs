@@ -2,14 +2,14 @@ use crate::settings;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, color, mouse, theme::Palette};
 
-pub const INK: Color = color!(0xf1f5ff);
-pub const MUTED: Color = color!(0xb2bfd2);
-pub const RED: Color = color!(0xff8997);
-pub const GOLD: Color = color!(0xffc373);
-pub const GREEN: Color = color!(0x82e8ae);
+pub(crate) const INK: Color = color!(0xf1f5ff);
+pub(crate) const MUTED: Color = color!(0xb2bfd2);
+pub(crate) const RED: Color = color!(0xff8997);
+pub(crate) const GOLD: Color = color!(0xffc373);
+pub(crate) const GREEN: Color = color!(0x82e8ae);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum Design {
+pub(crate) enum Design {
     #[default]
     Aurora,
     Darkmode,
@@ -23,7 +23,7 @@ impl std::fmt::Display for Design {
 }
 
 #[derive(Clone, Copy)]
-pub struct Colors {
+pub(crate) struct Colors {
     pub bg: Color,
     pub panel: Color,
     pub field: Color,
@@ -33,15 +33,15 @@ pub struct Colors {
 }
 
 impl Design {
-    pub const ALL: [Self; 3] = [Self::Aurora, Self::Darkmode, Self::Paper];
-    pub fn load() -> Self {
+    pub(crate) const ALL: [Self; 3] = [Self::Aurora, Self::Darkmode, Self::Paper];
+    pub(crate) fn load() -> Self {
         match settings::read("theme").trim() {
             "Papier" | "Paper" => Self::Paper,
             "Darkmode" => Self::Darkmode,
             _ => Self::Aurora,
         }
     }
-    pub fn save(self) -> std::io::Result<()> {
+    pub(crate) fn save(self) -> std::io::Result<()> {
         settings::write(
             "theme",
             match self {
@@ -51,7 +51,7 @@ impl Design {
             },
         )
     }
-    pub fn colors(self) -> Colors {
+    pub(crate) fn colors(self) -> Colors {
         let [bg, panel, field, edge, accent, secondary] = match self {
             Self::Aurora => [
                 color!(0x080e19),
@@ -87,7 +87,7 @@ impl Design {
             secondary,
         }
     }
-    pub fn theme(self) -> Theme {
+    pub(crate) fn theme(self) -> Theme {
         let c = self.colors();
         Theme::custom(
             self.to_string(),
@@ -106,7 +106,7 @@ impl Design {
 mod aurora;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Activity {
+pub(crate) enum Activity {
     Idle,
     Starting,
     Ready,
@@ -116,7 +116,7 @@ pub enum Activity {
 }
 
 impl Activity {
-    pub fn color(self, design: Design) -> Color {
+    pub(crate) fn color(self, design: Design) -> Color {
         match self {
             Self::Idle => MUTED,
             Self::Starting if design == Design::Paper => color!(0x64d9ff),
@@ -129,7 +129,7 @@ impl Activity {
     }
 }
 
-pub enum Art {
+pub(crate) enum Art {
     Banner(Design, f32, Activity),
     Metric(usize, Colors),
 }
@@ -138,7 +138,7 @@ impl<M> canvas::Program<M> for Art {
     type State = ();
     fn draw(
         &self,
-        _: &(),
+        (): &(),
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -154,7 +154,7 @@ impl<M> canvas::Program<M> for Art {
         }
         match *self {
             Self::Banner(Design::Aurora, phase, activity) => {
-                aurora::draw(&mut frame, phase, activity)
+                aurora::draw(&mut frame, phase, activity);
             }
             Self::Banner(Design::Paper, _, activity) => {
                 let signal = activity.color(Design::Paper);
@@ -181,9 +181,9 @@ impl<M> canvas::Program<M> for Art {
                                         + 0.32 * (23. * x - 1.7 * phase - t * 1.6).sin());
                             let at = p(x * w, y * h);
                             if j == 0 {
-                                line.move_to(at)
+                                line.move_to(at);
                             } else {
-                                line.line_to(at)
+                                line.line_to(at);
                             }
                         }
                     });

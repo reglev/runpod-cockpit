@@ -21,7 +21,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct Relocate {
+pub(crate) struct Relocate {
     volumes: Vec<String>,
     pub stage: Arc<Mutex<Stage>>,
     pub progress: SharedProgress,
@@ -30,7 +30,7 @@ pub struct Relocate {
 }
 
 #[derive(Clone)]
-pub enum Stage {
+pub(crate) enum Stage {
     Preparing,
     CreatingVolumes,
     Copying(String),
@@ -42,7 +42,7 @@ pub enum Stage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OfferBlock {
+pub(crate) enum OfferBlock {
     Incompatible,
     NoStock,
     LocationRequired,
@@ -50,13 +50,13 @@ pub enum OfferBlock {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RankedOffer {
+pub(crate) struct RankedOffer {
     pub index: usize,
     pub block: Option<OfferBlock>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeBlocker {
+pub(crate) enum VolumeBlocker {
     Attached,
     PodsUnknown,
     SourceS3Unsupported,
@@ -64,7 +64,7 @@ pub enum VolumeBlocker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetBlocker {
+pub(crate) enum TargetBlocker {
     CenterUnavailable,
     SameLocation,
     S3Unsupported,
@@ -72,7 +72,7 @@ pub enum TargetBlocker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum VolumeFailure {
+pub(crate) enum VolumeFailure {
     Conflict,
     Api(Error),
     Transfer(TransferError),
@@ -80,7 +80,7 @@ pub enum VolumeFailure {
 }
 
 #[derive(Clone)]
-pub struct PodMigration {
+pub(crate) struct PodMigration {
     pub pod_id: String,
     pub stage: PodStage,
     pub fresh: Option<Arc<Snapshot>>,
@@ -92,7 +92,7 @@ pub struct PodMigration {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PodStage {
+pub(crate) enum PodStage {
     Loading,
     StopFirst { can_stop: bool },
     Unavailable,
@@ -102,7 +102,7 @@ pub enum PodStage {
 }
 
 impl PodMigration {
-    pub fn loading(pod_id: String) -> Self {
+    pub(crate) fn loading(pod_id: String) -> Self {
         Self {
             pod_id,
             stage: PodStage::Loading,
@@ -117,7 +117,7 @@ impl PodMigration {
 }
 
 #[derive(Clone)]
-pub struct VolumeMigration {
+pub(crate) struct VolumeMigration {
     pub volume_id: String,
     pub stage: VolumeDialogStage,
     pub fresh: Option<Arc<Snapshot>>,
@@ -127,14 +127,14 @@ pub struct VolumeMigration {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeDialogStage {
+pub(crate) enum VolumeDialogStage {
     Loading,
     Ready,
     Failed,
 }
 
 impl VolumeMigration {
-    pub fn loading(volume_id: String) -> Self {
+    pub(crate) fn loading(volume_id: String) -> Self {
         Self {
             volume_id,
             stage: VolumeDialogStage::Loading,
@@ -147,7 +147,7 @@ impl VolumeMigration {
 }
 
 #[derive(Clone)]
-pub struct VolumeTransfer {
+pub(crate) struct VolumeTransfer {
     pub stage: Arc<Mutex<VolumeStage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
@@ -155,7 +155,7 @@ pub struct VolumeTransfer {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum VolumeStage {
+pub(crate) enum VolumeStage {
     Preparing,
     Creating,
     Copying,
@@ -165,7 +165,7 @@ pub enum VolumeStage {
 }
 
 #[derive(Default)]
-pub struct Transfers {
+pub(crate) struct Transfers {
     pub active: BTreeMap<String, Relocate>,
     pub volume_active: BTreeMap<String, VolumeTransfer>,
     pub pod_migration: Option<PodMigration>,
@@ -179,14 +179,14 @@ pub struct Transfers {
 }
 
 impl Transfers {
-    pub fn busy(&self, id: &str) -> bool {
+    pub(crate) fn busy(&self, id: &str) -> bool {
         self.active.contains_key(id)
             || self
                 .active
                 .values()
                 .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
     }
-    pub fn volume_busy(&self, id: &str) -> bool {
+    pub(crate) fn volume_busy(&self, id: &str) -> bool {
         self.active
             .values()
             .any(|t| t.volumes.iter().any(|v| v == id))
@@ -196,11 +196,11 @@ impl Transfers {
                 .values()
                 .any(|t| t.target.lock().is_ok_and(|v| v.as_deref() == Some(id)))
     }
-    pub fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         !self.active.is_empty() || !self.volume_active.is_empty()
     }
 
-    pub fn cancel_all(&self) {
+    pub(crate) fn cancel_all(&self) {
         for transfer in self.active.values() {
             transfer.cancel.store(true, Ordering::Relaxed);
         }
@@ -231,7 +231,7 @@ fn offer_category(plan: &Plan, offer: &Offer) -> u8 {
 }
 
 /// Why an offer cannot be used for a migration, independent of stock ranking.
-pub fn offer_block(plan: &Plan, offer: &Offer) -> Option<OfferBlock> {
+pub(crate) fn offer_block(plan: &Plan, offer: &Offer) -> Option<OfferBlock> {
     if offer.cloud != plan.cloud
         || offer.count != plan.gpu.count
         || !offer.hourly.is_finite()
@@ -266,7 +266,7 @@ fn block_rank(block: Option<OfferBlock>) -> u8 {
 /// Rank available, compatible offers first. Same site and same GPU are preferred
 /// to avoid copying data and changing hardware; stock and price break ties.
 /// Unavailable offers stay in the list with their blocking reason.
-pub fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
+pub(crate) fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
     let mut ranked = offers
         .iter()
         .enumerate()
@@ -293,7 +293,7 @@ pub fn ranked_offers(plan: &Plan, offers: &[Offer]) -> Vec<RankedOffer> {
 }
 
 /// Constraints on the source volume that prevent an independent migration.
-pub fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocker> {
+pub(crate) fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocker> {
     let mut blockers = Vec::new();
     match &snapshot.pods {
         Ok(pods) => {
@@ -316,7 +316,11 @@ pub fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<VolumeBlocke
 }
 
 /// Constraints on a destination datacenter for an independent volume copy.
-pub fn target_blockers(volume: &Volume, centers: &[Center], target: &str) -> Vec<TargetBlocker> {
+pub(crate) fn target_blockers(
+    volume: &Volume,
+    centers: &[Center],
+    target: &str,
+) -> Vec<TargetBlocker> {
     let mut blockers = Vec::new();
     if target == volume.location {
         blockers.push(TargetBlocker::SameLocation);
@@ -359,7 +363,7 @@ impl App {
                 .starts
                 .jobs
                 .get(&pod_id)
-                .is_some_and(|j| j.active())
+                .is_some_and(super::starts::Job::active)
             || plan
                 .mounts
                 .iter()
@@ -373,7 +377,7 @@ impl App {
             self.live.notice = Some(crate::live::Notice::MissingS3);
             return Task::none();
         }
-        let progress: SharedProgress = Default::default();
+        let progress = SharedProgress::default();
         let stage = Arc::new(Mutex::new(Stage::Preparing));
         let cancel = Arc::new(AtomicBool::new(false));
         let target = Arc::new(Mutex::new(None));
@@ -444,14 +448,19 @@ impl App {
                 .is_some_and(|pods| {
                     pods.iter().any(|p| {
                         p.uses_volume(&volume_id)
-                            && self.live.starts.jobs.get(&p.id).is_some_and(|j| j.active())
+                            && self
+                                .live
+                                .starts
+                                .jobs
+                                .get(&p.id)
+                                .is_some_and(super::starts::Job::active)
                     })
                 })
         {
             self.live.notice = Some(crate::live::Notice::Failure(Error::Conflict));
             return Task::none();
         }
-        let progress: SharedProgress = Default::default();
+        let progress = SharedProgress::default();
         let stage = Arc::new(Mutex::new(VolumeStage::Preparing));
         let cancel = Arc::new(AtomicBool::new(false));
         let target = Arc::new(Mutex::new(None));

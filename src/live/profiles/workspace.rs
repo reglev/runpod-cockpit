@@ -106,7 +106,7 @@ fn validate_manifest(root: &Path, kind: Kind) -> Result<String, Error> {
 
 pub(super) fn safe_relative(value: &str) -> Option<PathBuf> {
     if value.is_empty()
-        || value.chars().any(|c| c.is_control())
+        || value.chars().any(char::is_control)
         || value.starts_with('/')
         || value.starts_with('\\')
         || value.as_bytes().get(1) == Some(&b':')
@@ -419,7 +419,7 @@ fn walk_workflows(plan: &mut Plan, source: &Path, destination: &Path) -> Result<
     let mut entries = entries
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Io)?;
-    entries.sort_by_key(|entry| entry.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let file_type = entry.file_type().map_err(|_| Error::Io)?;
         if file_type.is_symlink() {
@@ -610,12 +610,9 @@ fn copy_files(plan: &Plan, staging: &Path) -> Result<(), Error> {
 fn stage_and_commit(plan: &Plan, destination: &Path) -> Result<PathBuf, Error> {
     let parent = destination.parent().ok_or(Error::Invalid)?;
     let created = ensure_parent(parent)?;
-    let staging = match Builder::new().prefix(STAGING_PREFIX).tempdir_in(parent) {
-        Ok(staging) => staging,
-        Err(_) => {
-            cleanup_created(&created);
-            return Err(Error::Io);
-        }
+    let Ok(staging) = Builder::new().prefix(STAGING_PREFIX).tempdir_in(parent) else {
+        cleanup_created(&created);
+        return Err(Error::Io);
     };
     if let Err(error) = copy_files(plan, staging.path()) {
         drop(staging);

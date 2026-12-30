@@ -46,11 +46,7 @@ impl App {
                         MUTED
                     ),
                     shortcut_button(
-                        if !idle {
-                            labels.working
-                        } else {
-                            labels.refresh
-                        },
+                        if idle { labels.refresh } else { labels.working },
                         Shortcut::Refresh.label(self.language),
                         Shortcut::Refresh.action(self)
                     )
@@ -265,10 +261,10 @@ impl App {
         let mut rows = column![].spacing(14);
         match items {
             Err(error) => {
-                rows = rows.push(text(self.account_error(Error::Api(*error))).color(GOLD))
+                rows = rows.push(text(self.account_error(Error::Api(*error))).color(GOLD));
             }
             Ok(items) if items.is_empty() => {
-                rows = rows.push(text(self.language.labels().empty).color(MUTED))
+                rows = rows.push(text(self.language.labels().empty).color(MUTED));
             }
             Ok(items) => {
                 for item in items {

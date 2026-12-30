@@ -26,3 +26,28 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 iced_test = "0.14"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+assigning_clones = "warn"
+cast_lossless = "warn"
+default_trait_access = "warn"
+elidable_lifetime_names = "warn"
+explicit_iter_loop = "warn"
+format_push_string = "warn"
+if_not_else = "warn"
+ignored_unit_patterns = "warn"
+items_after_statements = "warn"
+manual_let_else = "warn"
+match_wildcard_for_single_variants = "warn"
+needless_continue = "warn"
+needless_pass_by_value = "warn"
+nonminimal_bool = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+single_match_else = "warn"
+unnecessary_wraps = "warn"
+unused_self = "warn"

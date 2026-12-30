@@ -7,7 +7,7 @@ use runpod_cockpit::runpod::{
 };
 
 #[derive(Clone, Debug)]
-pub enum Draft {
+pub(crate) enum Draft {
     Pod(String, Action),
     Rename(String),
     Deploy(usize),
@@ -17,7 +17,7 @@ pub enum Draft {
 }
 
 #[derive(Clone, Debug)]
-pub enum Edit {
+pub(crate) enum Edit {
     Name(String),
     Image(String),
     Template(bool),
@@ -31,7 +31,7 @@ pub enum Edit {
     Confirmation(String),
 }
 
-pub struct Form {
+pub(crate) struct Form {
     pub deploy_error: Option<runpod_cockpit::runpod::start::Failure>,
     pub draft: Draft,
     pub name: String,
@@ -55,7 +55,7 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn new(
+    pub(crate) fn new(
         draft: Draft,
         snapshot: &Snapshot,
         offers: &[Offer],
@@ -95,13 +95,13 @@ impl Form {
             }
             Draft::Deploy(index) => {
                 let offer = offers.get(*index)?;
-                form.location = offer.location.id.clone();
+                form.location.clone_from(&offer.location.id);
                 form.offer = Some(offer.clone());
             }
             Draft::NewVolume => {
                 let center = centers.first()?;
-                form.location = center.id.clone();
-                form.tier = center.network_volume_types.first()?.clone();
+                form.location.clone_from(&center.id);
+                form.tier.clone_from(center.network_volume_types.first()?);
             }
             Draft::EditVolume(id) | Draft::DeleteVolume(id) => {
                 let volume = snapshot
@@ -123,7 +123,7 @@ impl Form {
         Some(form)
     }
 
-    pub fn edit(&mut self, event: Edit, centers: &[Center]) {
+    pub(crate) fn edit(&mut self, event: Edit, centers: &[Center]) {
         if let Edit::CopyDisk(value) = event {
             self.copy_disk = value;
             return;
@@ -180,7 +180,7 @@ impl Form {
         }
     }
 
-    pub fn choose_image(&mut self, item: &Template, as_template: bool) {
+    pub(crate) fn choose_image(&mut self, item: &Template, as_template: bool) {
         self.template = as_template;
         self.image = if as_template {
             item.id.clone()
@@ -195,7 +195,7 @@ impl Form {
         self.selected_image = Some(item.clone());
     }
 
-    pub fn change(&self) -> Option<Change> {
+    pub(crate) fn change(&self) -> Option<Change> {
         let name = self.name.trim().to_owned();
         Some(match &self.draft {
             Draft::Pod(id, action) => Change::Pod {
@@ -230,16 +230,16 @@ impl Form {
         })
     }
 
-    pub fn review(&mut self, snapshot: &Snapshot) {
+    pub(crate) fn review(&mut self, snapshot: &Snapshot) {
         self.review_requested = true;
         self.review = self.change().filter(|change| change.valid_for(snapshot));
     }
 
-    pub fn editable(&self) -> bool {
+    pub(crate) fn editable(&self) -> bool {
         !matches!(self.draft, Draft::Pod(..) | Draft::DeleteVolume(_))
     }
 
-    pub fn back(&mut self) {
+    pub(crate) fn back(&mut self) {
         if self.editable() {
             self.deploy_error = None;
             self.review = None;
@@ -247,7 +247,7 @@ impl Form {
         }
     }
 
-    pub fn confirmed(&self) -> Option<Change> {
+    pub(crate) fn confirmed(&self) -> Option<Change> {
         let change = self.review.as_ref()?;
         if change.deletion_id().is_some() && self.confirmation.trim() != self.name.trim() {
             return None;

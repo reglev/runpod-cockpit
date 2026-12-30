@@ -7,13 +7,13 @@ fn directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("No configuration directory available"))
 }
 
-pub fn read(key: &str) -> String {
+pub(crate) fn read(key: &str) -> String {
     directory()
         .and_then(|dir| fs::read_to_string(dir.join(key)))
         .unwrap_or_default()
 }
 
-pub fn write(key: &str, value: &str) -> io::Result<()> {
+pub(crate) fn write(key: &str, value: &str) -> io::Result<()> {
     let dir = directory()?;
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(key), value)

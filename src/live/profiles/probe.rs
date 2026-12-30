@@ -73,7 +73,7 @@ fn endpoint(kind: Kind, config: &str) -> (u16, &'static str) {
     )
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     snapshot: &Snapshot,
     kind: Kind,
     profile: &Profile,
@@ -165,7 +165,7 @@ pub async fn inspect(
     })
 }
 
-pub async fn check(root: &Path, profile: &str, pod: &str) -> Option<bool> {
+pub(crate) async fn check(root: &Path, profile: &str, pod: &str) -> Option<bool> {
     let config = config(root, profile)?;
     tunnel_ok(root, &config, pod).await
 }

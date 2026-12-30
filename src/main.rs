@@ -189,7 +189,7 @@ impl App {
             input: String::new(),
             status: Content::new(),
             log: Content::new(),
-            entries: Default::default(),
+            entries: std::collections::VecDeque::new(),
             retry: true,
             delay: live::starts::DEFAULT_SECONDS.to_string(),
             auto: true,

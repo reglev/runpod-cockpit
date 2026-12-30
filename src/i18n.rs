@@ -9,16 +9,16 @@ pub(crate) use labels::Labels;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Language {
+pub(crate) enum Language {
     English,
     German,
     Spanish,
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
+    pub(crate) const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
 
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         match settings::read("language").trim() {
             "en" => Self::English,
             "es" => Self::Spanish,
@@ -26,7 +26,7 @@ impl Language {
         }
     }
 
-    pub fn save(self) -> std::io::Result<()> {
+    pub(crate) fn save(self) -> std::io::Result<()> {
         let code = match self {
             Self::English => "en",
             Self::German => "de",
@@ -35,7 +35,7 @@ impl Language {
         settings::write("language", code)
     }
 
-    pub fn labels(self) -> &'static Labels {
+    pub(crate) fn labels(self) -> &'static Labels {
         match self {
             Self::English => &en::LABELS,
             Self::German => &de::LABELS,
@@ -55,7 +55,7 @@ impl fmt::Display for Language {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct Choice<T> {
+pub(crate) struct Choice<T> {
     pub value: T,
     label: &'static str,
 }
@@ -67,7 +67,7 @@ impl<T> fmt::Display for Choice<T> {
 }
 
 impl Labels {
-    pub fn api_error(&self, error: runpod_cockpit::runpod::Error) -> &'static str {
+    pub(crate) fn api_error(&self, error: runpod_cockpit::runpod::Error) -> &'static str {
         use runpod_cockpit::runpod::Error;
         match error {
             Error::Conflict => self.conflict,
@@ -81,7 +81,7 @@ impl Labels {
         }
     }
 
-    pub fn theme_choice(&self, value: Design) -> Choice<Design> {
+    pub(crate) fn theme_choice(&self, value: Design) -> Choice<Design> {
         let label = match value {
             Design::Aurora => "Aurora",
             Design::Darkmode => self.dark,
@@ -90,7 +90,7 @@ impl Labels {
         Choice { value, label }
     }
 
-    pub fn group_choice(&self, value: &'static str) -> Choice<&'static str> {
+    pub(crate) fn group_choice(&self, value: &'static str) -> Choice<&'static str> {
         let label = match value {
             "LLM" => self.llm,
             "ComfyUI" => self.comfy,
@@ -99,7 +99,7 @@ impl Labels {
         Choice { value, label }
     }
 
-    pub fn pod_state(&self, pod: Pod) -> &'static str {
+    pub(crate) fn pod_state(&self, pod: Pod) -> &'static str {
         match pod {
             Pod::Running => self.running,
             Pod::Stopped => self.stopped,
@@ -108,7 +108,7 @@ impl Labels {
         }
     }
 
-    pub fn operation(&self, op: Op) -> &'static str {
+    pub(crate) fn operation(&self, op: Op) -> &'static str {
         match op {
             Op::Start => self.start,
             Op::Stop => self.stop,

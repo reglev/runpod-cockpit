@@ -25,11 +25,37 @@ use iced::{
 };
 use runpod_cockpit::{
     runpod::{Error as ApiError, Snapshot, catalog::Stock},
-    s3::TransferError,
+    s3::{Progress, TransferError},
 };
 
 fn edit(change: Edit) -> Msg {
     Msg::Live(Event::Edit(change))
+}
+
+/// One status line for a running transfer: its stage plus file and byte progress.
+pub(super) fn transfer_detail(labels: &Labels, stage: &str, progress: &Progress) -> String {
+    use std::fmt::Write as _;
+    const MEGABYTE: f64 = 1_048_576.0;
+    let mut detail = format!("{}: {stage}", labels.relocation);
+    if progress.files_total > 0 {
+        // Writing to a `String` cannot fail.
+        let _ = write!(
+            detail,
+            " · {}: {}/{} · {:.1}/{:.1} MB",
+            labels.files,
+            progress.files_done,
+            progress.files_total,
+            progress.bytes_done as f64 / MEGABYTE,
+            progress.bytes_total as f64 / MEGABYTE
+        );
+        if progress.verifying {
+            detail.push_str(" · ✓");
+        }
+        if !progress.current.is_empty() {
+            let _ = write!(detail, " · {}", progress.current);
+        }
+    }
+    detail
 }
 
 fn stock_label(labels: &Labels, stock: Stock) -> &'static str {
@@ -495,7 +521,7 @@ impl App {
                         }
                     }
                     let mut rows = column![].spacing(8);
-                    for center in centers.iter() {
+                    for center in centers {
                         let blockers = target_blockers(volume, centers, &center.id);
                         let unavailable = !source_blockers.is_empty() || !blockers.is_empty();
                         let mut detail = column![
@@ -610,23 +636,7 @@ impl App {
             Some(VolumeStage::Cancelled) => labels.cancelled.to_owned(),
             None => labels.revalidating.to_owned(),
         };
-        let mut detail = format!("{}: {stage_text}", labels.relocation);
-        if progress.files_total > 0 {
-            detail.push_str(&format!(
-                " · {}: {}/{} · {:.1}/{:.1} MB",
-                labels.files,
-                progress.files_done,
-                progress.files_total,
-                progress.bytes_done as f64 / 1_048_576.0,
-                progress.bytes_total as f64 / 1_048_576.0
-            ));
-            if progress.verifying {
-                detail.push_str(" · ✓");
-            }
-            if !progress.current.is_empty() {
-                detail.push_str(&format!(" · {}", progress.current));
-            }
-        }
+        let detail = transfer_detail(labels, &stage_text, &progress);
         let card = column![
             text(detail).color(self.design.colors().accent).size(14),
             row![btn(
@@ -684,7 +694,7 @@ mod tests {
 
     fn has(app: &App, label: &str) -> bool {
         let mut ui = iced_test::Simulator::with_size(
-            Default::default(),
+            iced::Settings::default(),
             iced::Size::new(860., 640.),
             app.view(),
         );
@@ -693,7 +703,7 @@ mod tests {
 
     fn click(app: &mut App, label: &'static str) {
         let mut ui = iced_test::Simulator::with_size(
-            Default::default(),
+            iced::Settings::default(),
             iced::Size::new(860., 640.),
             app.view(),
         );

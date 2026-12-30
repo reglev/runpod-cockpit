@@ -304,7 +304,11 @@ impl App {
                 }
                 if let Some(percent) = b.percent {
                     bar = bar
-                        .push(progress_bar(0.0..=100., percent as f32).length(90).girth(6))
+                        .push(
+                            progress_bar(0.0..=100., f32::from(percent))
+                                .length(90)
+                                .girth(6),
+                        )
                         .push(text(format!("{percent}%")).size(14));
                 }
                 bar = bar.push(
@@ -465,7 +469,7 @@ impl App {
             .flat_map(|c| &c.profiles)
             .map(|p| Choice {
                 id: p.id.clone(),
-                active: group.active_pod(p, snapshot).is_some(),
+                active: crate::live::profiles::active_pod(p, snapshot).is_some(),
             })
             .collect::<Vec<_>>();
         let selected = choices.iter().find(|p| p.id == profile.id).cloned();

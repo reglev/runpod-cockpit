@@ -77,7 +77,7 @@ impl App {
                     .iter()
                     .position(|p| p.group == self.data.profile().group && p.name == name)
                 {
-                    self.select(i)
+                    self.select(i);
                 }
             }
             Msg::ShowProfile(i) => {
