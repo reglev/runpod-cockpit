@@ -3522,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "runpod-cockpit"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "iced",

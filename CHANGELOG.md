@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The earlier Python version is archived as [`python-final`](https://github.com/reglev/runpod-cockpit/tree/python-final).
 
-## Unreleased
+## [0.3.0] – 2026-12-30
 
 - The interface starts in English until a language is chosen; it used to start in German. A saved choice is kept.
 - When SSH itself fails (exit code 255), the console adds a hint about registering the key or choosing another identity; the handbook has a new Troubleshooting section.
