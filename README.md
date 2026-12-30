@@ -35,7 +35,8 @@ cd runpod-cockpit-v*-x86_64-unknown-linux-gnu
 ```
 
 Saved accounts need an unlocked Secret Service (GNOME Keyring or KWallet);
-without one the Cockpit runs, but cannot store API keys.
+without one the Cockpit runs, but cannot store API keys. Under WSL the window
+opens through X11, because WSLg's Wayland compositor can crash on a click.
 
 ### macOS · Apple Silicon and Intel
 
