@@ -3,6 +3,7 @@
 mod accounts;
 mod demo;
 mod design;
+mod domain;
 mod i18n;
 mod live;
 mod log;

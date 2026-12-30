@@ -8,8 +8,8 @@ use crate::{
         profiles::{
             Message,
             actions::{
-                Action, Confirm, Failure, PodState, ProfileStatus, RenameError, Repair, Stage,
-                TotalState, TunnelState, VolumeState,
+                Action, Confirm, Failure, PodState, ProfileStatus, RenameError, Repair, SourcePod,
+                Stage, TotalState, TunnelState, VolumeState,
             },
             msg,
             plugins::{Dialog as PluginDialog, Error as PluginError, Event as PluginEvent},
@@ -628,11 +628,11 @@ impl App {
                 text(&profile.id).color(colors.accent),
                 text(warning).color(GOLD),
             ];
-            if let Some((id, name)) = &b.source {
+            if let Some(SourcePod { id, name }) = &b.source {
                 form = form.push(text(format!("Pod: {name} · {id}")));
             }
             if *confirm == Confirm::Stop {
-                if let Some((_, name)) = &b.source {
+                if let Some(SourcePod { name, .. }) = &b.source {
                     form = form.push(
                         text_input(name, &b.confirm_name)
                             .on_input(|v| msg(Message::ConfirmName(v)))

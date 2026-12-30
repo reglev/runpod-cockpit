@@ -1,5 +1,6 @@
 //! Stream safe progress from the shared native Rust controller.
 use super::Message;
+use crate::domain::{PodId, RunToken};
 use iced::{
     Task,
     futures::{StreamExt, stream},
@@ -162,9 +163,24 @@ fn redact(line: &str) -> String {
         .join(" ")
 }
 
+/// The pod a destructive action was reviewed against. Its ID and name are
+/// the exact pair shown at confirmation, never a fallback alias.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourcePod {
+    pub id: PodId,
+    pub name: String,
+}
+
+impl SourcePod {
+    /// The `(id, name)` pair expected by the workflow request.
+    pub(crate) fn into_pair(self) -> (String, String) {
+        (self.id.into(), self.name)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Running {
-    pub token: Arc<()>,
+    pub token: RunToken,
     pub cancel: Arc<AtomicBool>,
     pub action: Action,
     pub kind: Kind,

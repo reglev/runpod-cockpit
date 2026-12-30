@@ -1,5 +1,6 @@
 //! Read-only, per-pod observation. An allocated GPU is not a running container.
 use super::{App, Dashboard, Event, Msg};
+use crate::domain::{PodId, PodStatus, RunToken};
 use iced::Task;
 use runpod_cockpit::runpod::{Error, Pod, start::progress::Progress};
 use std::{
@@ -10,7 +11,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Watch {
     started: Option<String>,
-    token: Option<Arc<()>>,
+    token: Option<RunToken>,
     next: Option<Instant>,
     pub ready: bool,
     pub checked: bool,
@@ -35,8 +36,8 @@ impl std::fmt::Debug for Watch {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Sample {
-    id: String,
-    token: Arc<()>,
+    id: PodId,
+    token: RunToken,
     previous: String,
     detail: Result<Pod, Error>,
     events: Option<Result<Vec<String>, Error>>,
@@ -44,10 +45,10 @@ pub(crate) struct Sample {
 
 impl Dashboard {
     pub(crate) fn ready(&self, pod: &Pod) -> bool {
-        pod.status == "RUNNING"
+        PodStatus::of(pod) == PodStatus::Running
             && self
                 .monitors
-                .get(&pod.id)
+                .get(pod.id.as_str())
                 .filter(|w| w.started == pod.started_at)
                 .map_or_else(|| pod.container_running(), |w| w.ready)
     }
@@ -67,13 +68,11 @@ impl App {
             4usize.saturating_sub(watches.values().filter(|w| w.token.is_some()).count());
         let mut tasks = Vec::new();
         for pod in pods {
-            if !matches!(
-                pod.status.as_str(),
-                "RUNNING" | "STARTING" | "PROVISIONING" | "RESTARTING" | "ERROR"
-            ) {
+            let status = PodStatus::of(pod);
+            if !(status.is_active() || status == PodStatus::Error) {
                 continue;
             }
-            let watch = watches.entry(pod.id.clone()).or_default();
+            let watch = watches.entry(PodId::from(&pod.id)).or_default();
             if watch.started != pod.started_at {
                 *watch = Watch {
                     started: pod.started_at.clone(),
@@ -90,20 +89,20 @@ impl App {
                 .starts
                 .logs
                 .as_ref()
-                .is_some_and(|(id, _)| id == &pod.id);
-            let token = Arc::new(());
+                .is_some_and(|logs| logs.pod == pod.id);
+            let token = RunToken::new();
             watch.token = Some(token.clone());
-            let id = pod.id.clone();
+            let id = PodId::from(&pod.id);
             let previous = pod.status.clone();
             let client = session.client.clone();
             tasks.push(Task::perform(
                 async move {
-                    let detail = client.pod(&id).await;
+                    let detail = client.pod(id.as_str()).await;
                     let events = if detail
                         .as_ref()
                         .is_ok_and(|p| expanded || !p.container_running())
                     {
-                        Some(client.startup_events(&id, initial).await)
+                        Some(client.startup_events(id.as_str(), initial).await)
                     } else {
                         None
                     };
@@ -125,11 +124,7 @@ impl App {
         let Some(watch) = self.live.monitors.get_mut(&sample.id) else {
             return;
         };
-        if !watch
-            .token
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(t, &sample.token))
-        {
+        if !watch.token.as_ref().is_some_and(|t| *t == sample.token) {
             return;
         }
         watch.token = None;
@@ -162,7 +157,7 @@ impl App {
                 return;
             }
         };
-        if watch.started != detail.started_at && detail.status == "RUNNING" {
+        if watch.started != detail.started_at && PodStatus::of(&detail) == PodStatus::Running {
             *watch = Watch {
                 started: detail.started_at.clone(),
                 ..Default::default()
@@ -190,10 +185,10 @@ impl App {
             .starts
             .logs
             .as_ref()
-            .is_some_and(|(id, _)| id == &sample.id);
+            .is_some_and(|logs| logs.pod == sample.id);
         let delay = if watch.ready && !expanded {
             20
-        } else if watch.error.is_some() || detail.status == "ERROR" {
+        } else if watch.error.is_some() || PodStatus::of(&detail) == PodStatus::Error {
             12
         } else {
             3

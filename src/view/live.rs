@@ -13,7 +13,11 @@ use crate::{
     App,
     accounts::{Error, Source},
     design::{GOLD, GREEN, MUTED, RED},
-    live::{Notice, Tab},
+    domain::{PodStatus, VolumeId},
+    live::{
+        Notice, Tab,
+        relocate::{Relocated, RelocationFailure},
+    },
     shortcuts::Shortcut,
 };
 use iced::{
@@ -22,6 +26,21 @@ use iced::{
     widget::{center, column, container, opaque, row, scrollable, stack, text},
 };
 use runpod_cockpit::runpod::{self, Snapshot};
+
+fn volume_or_dash(volume: Option<&VolumeId>) -> &str {
+    volume.map_or("—", VolumeId::as_str)
+}
+
+fn volume_list(volumes: &[VolumeId]) -> String {
+    if volumes.is_empty() {
+        return "—".into();
+    }
+    volumes
+        .iter()
+        .map(VolumeId::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 impl App {
     pub(super) fn live_dashboard(&self) -> Ui<'_> {
@@ -96,49 +115,38 @@ impl App {
                     Notice::Copied => (labels.copied.to_owned(), GREEN),
                     Notice::MissingS3 => (labels.missing_s3.to_owned(), GOLD),
                     Notice::EndpointError => (labels.endpoint_error.to_owned(), GOLD),
-                    Notice::Relocated { pod, volumes } => (
-                        labels.relocated.replace("{pod}", pod).replace(
-                            "{volumes}",
-                            &if volumes.is_empty() {
-                                "—".into()
-                            } else {
-                                volumes.join(", ")
-                            },
-                        ),
+                    Notice::Relocated(Relocated { pod, volumes }) => (
+                        labels
+                            .relocated
+                            .replace("{pod}", pod.as_str())
+                            .replace("{volumes}", &volume_list(volumes)),
                         GREEN,
                     ),
-                    Notice::RelocationFailed { reason, volumes } => (
+                    Notice::RelocationFailed(RelocationFailure { reason, volumes }) => (
                         labels
                             .relocation_failed
                             .replace("{reason}", &format!("{reason} · {}", labels.check_pods))
-                            .replace(
-                                "{volumes}",
-                                &if volumes.is_empty() {
-                                    "—".into()
-                                } else {
-                                    volumes.join(", ")
-                                },
-                            ),
+                            .replace("{volumes}", &volume_list(volumes)),
                         RED,
                     ),
                     Notice::VolumeMigrated { source, target } => (
                         labels
                             .volume_migrated
-                            .replace("{source}", source)
-                            .replace("{target}", target),
+                            .replace("{source}", source.as_str())
+                            .replace("{target}", target.as_str()),
                         GREEN,
                     ),
                     Notice::VolumeMigrationCancelled { target } => (
                         labels
                             .volume_migration_cancelled
-                            .replace("{target}", target.as_deref().unwrap_or("—")),
+                            .replace("{target}", volume_or_dash(target.as_ref())),
                         GOLD,
                     ),
                     Notice::VolumeMigrationFailed { reason, target } => (
                         labels
                             .volume_migration_failed
                             .replace("{reason}", &self.volume_failure_text(*reason))
-                            .replace("{target}", target.as_deref().unwrap_or("—")),
+                            .replace("{target}", volume_or_dash(target.as_ref())),
                         RED,
                     ),
                 };
@@ -189,15 +197,15 @@ impl App {
                 .gpu
                 .as_ref()
                 .map_or_else(|| "CPU".into(), |gpu| format!("{} × {}", gpu.count, gpu.id));
-            let rate = if p.status == "RUNNING" {
+            let rate = if PodStatus::of(p) == PodStatus::Running {
                 format!(" · ${:.2}/h", p.cost)
             } else {
                 String::new()
             };
-            let status = match p.status.as_str() {
-                "RUNNING" => labels.running,
-                "EXITED" => labels.stopped,
-                other => other,
+            let status = match PodStatus::of(p) {
+                PodStatus::Running => labels.running,
+                PodStatus::Exited => labels.stopped,
+                _ => p.status.as_str(),
             };
             (
                 p.name.clone(),
@@ -232,7 +240,7 @@ impl App {
         let colors = self.design.colors();
         let rate = snapshot.pods.as_ref().map(|pods| {
             pods.iter()
-                .filter(|p| p.status == "RUNNING")
+                .filter(|p| PodStatus::of(p) == PodStatus::Running)
                 .fold(0.0, |total, pod| total + pod.cost)
         });
         let mut cards = row![].spacing(10);

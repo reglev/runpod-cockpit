@@ -1,7 +1,11 @@
 //! Explicit, user-confirmed migration to a selected GPU/site. Same-site keeps
 //! the existing volume. Cross-site creates a new volume, copies and verifies
 //! data via S3 before creating a replacement pod. Source resources are retained.
-use crate::{App, Msg, live::Event};
+use crate::{
+    App, Msg,
+    domain::{AccountId, PodId, PodStatus, VolumeId},
+    live::Event,
+};
 use iced::Task;
 use runpod_cockpit::{
     runpod::{
@@ -22,7 +26,7 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) struct Relocate {
-    volumes: Vec<String>,
+    volumes: Vec<VolumeId>,
     pub stage: Arc<Mutex<Stage>>,
     pub progress: SharedProgress,
     pub cancel: Arc<AtomicBool>,
@@ -48,7 +52,7 @@ pub(crate) enum Stage {
     Copying(String),
     CreatingPod,
     Local(Phase),
-    Done { pod: String },
+    Done { pod: PodId },
     Failed { reason: String },
     Cancelled,
 }
@@ -121,9 +125,33 @@ impl std::fmt::Display for VolumeFailure {
 
 impl std::error::Error for VolumeFailure {}
 
+/// Result of a finished pod relocation. The new volumes are listed so the
+/// user can find them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Relocated {
+    pub pod: PodId,
+    pub volumes: Vec<VolumeId>,
+}
+
+/// A relocation that stopped early. Volumes created before the failure are
+/// retained and listed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RelocationFailure {
+    pub reason: String,
+    pub volumes: Vec<VolumeId>,
+}
+
+/// A volume migration that stopped early. A target volume that was already
+/// created is retained and named.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VolumeMigrationFailure {
+    pub reason: VolumeFailure,
+    pub target: Option<VolumeId>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PodMigration {
-    pub pod_id: String,
+    pub pod_id: PodId,
     pub stage: PodStage,
     pub fresh: Option<Arc<Snapshot>>,
     pub plan: Option<Plan>,
@@ -144,7 +172,7 @@ pub(crate) enum PodStage {
 }
 
 impl PodMigration {
-    pub(crate) fn loading(pod_id: String) -> Self {
+    pub(crate) fn loading(pod_id: PodId) -> Self {
         Self {
             pod_id,
             stage: PodStage::Loading,
@@ -160,7 +188,7 @@ impl PodMigration {
 
 #[derive(Debug, Clone)]
 pub(crate) struct VolumeMigration {
-    pub volume_id: String,
+    pub volume_id: VolumeId,
     pub stage: VolumeDialogStage,
     pub fresh: Option<Arc<Snapshot>>,
     pub centers: Option<Arc<Vec<Center>>>,
@@ -176,7 +204,7 @@ pub(crate) enum VolumeDialogStage {
 }
 
 impl VolumeMigration {
-    pub(crate) fn loading(volume_id: String) -> Self {
+    pub(crate) fn loading(volume_id: VolumeId) -> Self {
         Self {
             volume_id,
             stage: VolumeDialogStage::Loading,
@@ -212,15 +240,15 @@ pub(crate) enum VolumeStage {
     Preparing,
     Creating,
     Copying,
-    Done { target: String },
+    Done { target: VolumeId },
     Failed { reason: VolumeFailure },
     Cancelled,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Transfers {
-    pub active: BTreeMap<String, Relocate>,
-    pub volume_active: BTreeMap<String, VolumeTransfer>,
+    pub active: BTreeMap<PodId, Relocate>,
+    pub volume_active: BTreeMap<VolumeId, VolumeTransfer>,
     pub pod_migration: Option<PodMigration>,
     pub volume_migration: Option<VolumeMigration>,
     pub s3_secret: Option<runpod_cockpit::vault::Secret>,
@@ -242,7 +270,7 @@ impl Transfers {
     pub(crate) fn volume_busy(&self, id: &str) -> bool {
         self.active
             .values()
-            .any(|t| t.volumes.iter().any(|v| v == id))
+            .any(|t| t.volumes.iter().any(|v| v.as_str() == id))
             || self.volume_active.contains_key(id)
             || self
                 .volume_active
@@ -352,7 +380,10 @@ pub(crate) fn volume_blockers(volume: &Volume, snapshot: &Snapshot) -> Vec<Volum
         Ok(pods) => {
             if pods.iter().any(|pod| {
                 pod.uses_volume(&volume.id)
-                    && !matches!(pod.status.as_str(), "EXITED" | "TERMINATED")
+                    && !matches!(
+                        PodStatus::of(pod),
+                        PodStatus::Exited | PodStatus::Terminated
+                    )
             }) {
                 blockers.push(VolumeBlocker::Attached);
             }
@@ -398,7 +429,7 @@ pub(crate) fn target_blockers(
 impl App {
     pub(crate) fn begin_relocate(
         &mut self,
-        pod_id: String,
+        pod_id: PodId,
         plan: Plan,
         offer: Offer,
         copy_disk: bool,
@@ -408,9 +439,9 @@ impl App {
             return Task::none();
         };
         let client = session.client.clone();
-        let account_id = session.account.id.clone();
+        let account_id = AccountId::from(&session.account.id);
         let secret = self.live.transfers.s3_secret.clone();
-        if self.live.transfers.busy(&pod_id)
+        if self.live.transfers.busy(pod_id.as_str())
             || self
                 .live
                 .starts
@@ -437,7 +468,11 @@ impl App {
         self.live.transfers.active.insert(
             pod_id.clone(),
             Relocate {
-                volumes: plan.mounts.iter().map(|m| m.volume_id.clone()).collect(),
+                volumes: plan
+                    .mounts
+                    .iter()
+                    .map(|m| VolumeId::from(&m.volume_id))
+                    .collect(),
                 stage: stage.clone(),
                 progress: progress.clone(),
                 cancel: cancel.clone(),
@@ -458,17 +493,28 @@ impl App {
         };
         Task::perform(
             async move {
-                let result = relocate(&client, &snapshot, &plan, &offer, context).await;
+                // The worker reports API strings. They become typed here.
+                let ids = |volumes: Vec<String>| volumes.into_iter().map(VolumeId::from).collect();
+                let result = relocate(&client, &snapshot, &plan, &offer, context)
+                    .await
+                    .map(|(pod, volumes)| Relocated {
+                        pod: PodId::from(pod),
+                        volumes: ids(volumes),
+                    })
+                    .map_err(|(reason, volumes)| RelocationFailure {
+                        reason,
+                        volumes: ids(volumes),
+                    });
                 if let Ok(mut state) = stage.lock() {
-                    match &result {
-                        Ok((pod, _)) => *state = Stage::Done { pod: pod.clone() },
-                        Err((reason, _)) if reason == "Cancelled" => *state = Stage::Cancelled,
-                        Err((reason, _)) => {
-                            *state = Stage::Failed {
-                                reason: reason.clone(),
-                            }
-                        }
-                    }
+                    *state = match &result {
+                        Ok(done) => Stage::Done {
+                            pod: done.pod.clone(),
+                        },
+                        Err(failure) if failure.reason == CANCELLED => Stage::Cancelled,
+                        Err(failure) => Stage::Failed {
+                            reason: failure.reason.clone(),
+                        },
+                    };
                 }
                 Event::RelocateFinished(pod_id, cancel, result)
             },
@@ -478,7 +524,7 @@ impl App {
 
     pub(crate) fn begin_volume_migration(
         &mut self,
-        volume_id: String,
+        volume_id: VolumeId,
         target_center: String,
         reviewed_volume: Volume,
         reviewed_price: Option<f64>,
@@ -487,12 +533,12 @@ impl App {
             return Task::none();
         };
         let client = session.client.clone();
-        let account_id = session.account.id.clone();
+        let account_id = AccountId::from(&session.account.id);
         let Some(secret) = self.live.transfers.s3_secret.clone() else {
             self.live.notice = Some(crate::live::Notice::MissingS3);
             return Task::none();
         };
-        if self.live.transfers.volume_busy(&volume_id)
+        if self.live.transfers.volume_busy(volume_id.as_str())
             || self.live.profiles.mutating()
             || session
                 .snapshot
@@ -500,12 +546,12 @@ impl App {
                 .and_then(|s| s.pods.as_ref().ok())
                 .is_some_and(|pods| {
                     pods.iter().any(|p| {
-                        p.uses_volume(&volume_id)
+                        p.uses_volume(volume_id.as_str())
                             && self
                                 .live
                                 .starts
                                 .jobs
-                                .get(&p.id)
+                                .get(p.id.as_str())
                                 .is_some_and(super::starts::Job::active)
                     })
                 })
@@ -541,17 +587,26 @@ impl App {
         };
         Task::perform(
             async move {
-                let result = migrate_volume(&client, &volume_id, &target_center, context).await;
+                // The worker reports API strings. They become typed here.
+                let result = migrate_volume(&client, volume_id.as_str(), &target_center, context)
+                    .await
+                    .map(VolumeId::from)
+                    .map_err(|(reason, target)| VolumeMigrationFailure {
+                        reason,
+                        target: target.map(VolumeId::from),
+                    });
                 if let Ok(mut state) = stage.lock() {
-                    match &result {
-                        Ok(target) => {
-                            *state = VolumeStage::Done {
-                                target: target.clone(),
-                            }
+                    *state = match &result {
+                        Ok(target) => VolumeStage::Done {
+                            target: target.clone(),
+                        },
+                        Err(failure) if failure.reason == VolumeFailure::Cancelled => {
+                            VolumeStage::Cancelled
                         }
-                        Err((VolumeFailure::Cancelled, _)) => *state = VolumeStage::Cancelled,
-                        Err((reason, _)) => *state = VolumeStage::Failed { reason: *reason },
-                    }
+                        Err(failure) => VolumeStage::Failed {
+                            reason: failure.reason,
+                        },
+                    };
                 }
                 Event::VolumeMigrationFinished(volume_id, cancel, result)
             },
@@ -561,7 +616,7 @@ impl App {
 }
 
 struct VolumeContext {
-    account_id: String,
+    account_id: AccountId,
     secret: runpod_cockpit::vault::Secret,
     target: Arc<Mutex<Option<String>>>,
     progress: SharedProgress,
@@ -652,7 +707,7 @@ async fn migrate_volume(
     if let Ok(mut state) = stage.lock() {
         *state = VolumeStage::Creating;
     }
-    s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+    s3::check_volume_access(&source.location, &source.id, account_id.as_str(), &secret)
         .await
         .map_err(|error| (VolumeFailure::Transfer(error), None))?;
     if cancel.load(Ordering::Relaxed) {
@@ -676,7 +731,7 @@ async fn migrate_volume(
     }
     let (progress_ref, cancel_ref) = (progress.clone(), cancel.clone());
     match s3::copy_volume(
-        account_id,
+        account_id.into(),
         secret,
         (source.location.clone(), source.id.clone()),
         (target_center.to_owned(), new_id.clone()),
@@ -691,8 +746,11 @@ async fn migrate_volume(
     }
 }
 
+/// Failure reason the relocation worker reports after a user cancellation.
+const CANCELLED: &str = "Cancelled";
+
 struct Context {
-    account_id: String,
+    account_id: AccountId,
     secret: Option<runpod_cockpit::vault::Secret>,
     copy_disk: bool,
     target: Arc<Mutex<Option<String>>>,
@@ -786,7 +844,7 @@ async fn relocate(
         }
         for (index, source_id) in sources.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             let source = volumes
                 .iter()
@@ -801,11 +859,11 @@ async fn relocate(
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::CreatingVolumes;
             }
-            s3::check_volume_access(&source.location, &source.id, &account_id, &secret)
+            s3::check_volume_access(&source.location, &source.id, account_id.as_str(), &secret)
                 .await
                 .map_err(|e| (format!("{e:?}"), new_volumes.clone()))?;
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             let change = Change::CreateVolume {
                 name: format!("{}-migrated-{}", source.name, index + 1),
@@ -822,7 +880,7 @@ async fn relocate(
             };
             new_volumes.push(new_id.clone());
             if cancel.load(Ordering::Relaxed) {
-                return Err(("Cancelled".into(), new_volumes));
+                return Err((CANCELLED.into(), new_volumes));
             }
             mapping.insert(source_id.clone(), new_id.clone());
             if let Ok(mut state) = stage.lock() {
@@ -830,7 +888,7 @@ async fn relocate(
             }
             let (progress_ref, cancel_ref) = (progress.clone(), cancel.clone());
             s3::copy_volume(
-                account_id.clone(),
+                account_id.clone().into(),
                 secret.clone(),
                 (source.location.clone(), source.id.clone()),
                 (offer.location.id.clone(), new_id.clone()),
@@ -847,7 +905,7 @@ async fn relocate(
         }
     }
     if cancel.load(Ordering::Relaxed) {
-        return Err(("Cancelled".to_owned(), new_volumes));
+        return Err((CANCELLED.to_owned(), new_volumes));
     }
     if let Ok(mut state) = stage.lock() {
         *state = Stage::CreatingPod;
@@ -860,7 +918,7 @@ async fn relocate(
         Outcome::Created(pod) => {
             if let Ok(mut state) = stage.lock() {
                 *state = Stage::Done {
-                    pod: pod.id.clone(),
+                    pod: PodId::from(&pod.id),
                 };
             }
             Ok((pod.id, new_volumes))

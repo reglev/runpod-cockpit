@@ -1,6 +1,9 @@
 //! Separate observation (GET) from retries (POST). Only an explicit capacity
 //! refusal can schedule another paid start, never a stale EXITED snapshot.
-use crate::{App, Msg};
+use crate::{
+    App, Msg,
+    domain::{PodId, PodStatus},
+};
 use iced::Task;
 use runpod_cockpit::runpod::{
     Error, Pod,
@@ -20,14 +23,14 @@ pub(crate) const DEFAULT_SECONDS: u64 = 30;
 pub(crate) enum Message {
     Retry(bool),
     Delay(u64),
-    Begin(String, bool),
-    Due(String),
-    Cancel(String),
-    Result(String, Result<Arc<Pod>, Failure>),
-    Migrated(String, Arc<Pod>),
-    PriceLimit(String, f64),
-    Logs(String),
-    Logged(String, Result<Vec<String>, Error>),
+    Begin(PodId, bool),
+    Due(PodId),
+    Cancel(PodId),
+    Result(PodId, Result<Arc<Pod>, Failure>),
+    Migrated(PodId, Arc<Pod>),
+    PriceLimit(PodId, f64),
+    Logs(PodId),
+    Logged(PodId, Result<Vec<String>, Error>),
 }
 
 pub(crate) fn msg(message: Message) -> Msg {
@@ -38,8 +41,15 @@ pub(crate) fn msg(message: Message) -> Msg {
 pub(crate) struct Jobs {
     pub retry: bool,
     pub seconds: u64,
-    pub jobs: BTreeMap<String, Job>,
-    pub logs: Option<(String, Result<Vec<String>, Error>)>,
+    pub jobs: BTreeMap<PodId, Job>,
+    pub logs: Option<PodLogs>,
+}
+
+/// System events of the one pod whose log is expanded.
+#[derive(Debug)]
+pub(crate) struct PodLogs {
+    pub pod: PodId,
+    pub lines: Result<Vec<String>, Error>,
 }
 
 impl Default for Jobs {
@@ -81,7 +91,7 @@ pub(crate) struct Job {
 
 #[derive(Debug)]
 pub(crate) enum State {
-    Migrated(String),
+    Migrated(PodId),
     PriceLimit(f64),
     Sending,
     Checking(Instant),
@@ -130,13 +140,13 @@ impl Job {
                 }),
             },
             Err(error) => State::Failed(error),
-            Ok(pod) => match pod.status.as_str() {
-                "RUNNING" => State::Running,
-                "STARTING" | "PROVISIONING" if elapsed < Duration::from_secs(300) => {
+            Ok(pod) => match PodStatus::of(pod) {
+                PodStatus::Running => State::Running,
+                status if status.is_starting() && elapsed < Duration::from_secs(300) => {
                     State::Checking(now + Duration::from_secs(5))
                 }
-                "STARTING" | "PROVISIONING" => State::TimedOut,
-                "EXITED" if elapsed < Duration::from_secs(8) => {
+                status if status.is_starting() => State::TimedOut,
+                PodStatus::Exited if elapsed < Duration::from_secs(8) => {
                     State::Checking(now + Duration::from_secs(3))
                 }
                 _ => State::NotRunning,
@@ -189,7 +199,7 @@ impl App {
                 else {
                     return Task::none();
                 };
-                if live.transfers.busy(&id)
+                if live.transfers.busy(id.as_str())
                     || pod.mounts.as_ref().is_some_and(|m| {
                         m.network
                             .iter()
@@ -249,12 +259,12 @@ impl App {
                 let Some(source) = jobs.jobs.get_mut(&id) else {
                     return Task::none();
                 };
-                source.state = State::Migrated(pod.id.clone());
+                source.state = State::Migrated(PodId::from(&pod.id));
                 // Only observe the newly allocated pod; never create another one
                 // in response to a provisioning failure.
                 let mut monitor = Job::new(&pod, None, now);
                 monitor.receive(Ok(&pod), now);
-                jobs.jobs.insert(pod.id.clone(), monitor);
+                jobs.jobs.insert(PodId::from(&pod.id), monitor);
                 if let Ok(pods) = &mut Arc::make_mut(snapshot).pods {
                     pods.retain(|existing| existing.id != pod.id);
                     pods.insert(0, (*pod).clone());
@@ -280,11 +290,7 @@ impl App {
                 return Task::none();
             }
             Message::Logs(id) => {
-                if jobs
-                    .logs
-                    .as_ref()
-                    .is_some_and(|(current, _)| current == &id)
-                {
+                if jobs.logs.as_ref().is_some_and(|logs| logs.pod == id) {
                     jobs.logs = None;
                     return Task::none();
                 }
@@ -292,7 +298,7 @@ impl App {
                 let client = session.client.clone();
                 return Task::perform(
                     async move {
-                        let lines = client.system_events(&id).await;
+                        let lines = client.system_events(id.as_str()).await;
                         Message::Logged(id, lines)
                     },
                     msg,
@@ -304,7 +310,10 @@ impl App {
                 {
                     watch.lines.clone_from(lines);
                 }
-                jobs.logs = Some((id, result));
+                jobs.logs = Some(PodLogs {
+                    pod: id,
+                    lines: result,
+                });
                 return Task::none();
             }
         };
@@ -315,9 +324,9 @@ impl App {
         Task::perform(
             async move {
                 let result = if observe {
-                    client.pod(&id).await.map_err(Failure::Api)
+                    client.pod(id.as_str()).await.map_err(Failure::Api)
                 } else {
-                    client.start_pod(&id, &data, retry).await
+                    client.start_pod(id.as_str(), &data, retry).await
                 };
                 if let (Some(plan), Err(Failure::Refused { capacity: true, .. })) = (plan, &result)
                 {

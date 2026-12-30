@@ -27,7 +27,7 @@ impl App {
                 let b = &self.live.profiles;
                 if let Some(session) = &self.accounts.session
                     && let Some(run) = &b.running
-                    && std::sync::Arc::ptr_eq(&run.token, &token)
+                    && run.token == token
                 {
                     return actions::launch(
                         session.client.clone(),

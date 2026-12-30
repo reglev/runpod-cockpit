@@ -1,4 +1,5 @@
 //! Freeze a validated change for review before sending any write request.
+use crate::domain::{PodId, VolumeId};
 use runpod_cockpit::runpod::{
     Snapshot,
     catalog::{Center, Offer},
@@ -8,12 +9,12 @@ use runpod_cockpit::runpod::{
 
 #[derive(Clone, Debug)]
 pub(crate) enum Draft {
-    Pod(String, Action),
-    Rename(String),
+    Pod(PodId, Action),
+    Rename(PodId),
     Deploy(usize),
     NewVolume,
-    EditVolume(String),
-    DeleteVolume(String),
+    EditVolume(VolumeId),
+    DeleteVolume(VolumeId),
 }
 
 #[derive(Clone, Debug)]
@@ -200,11 +201,11 @@ impl Form {
         let name = self.name.trim().to_owned();
         Some(match &self.draft {
             Draft::Pod(id, action) => Change::Pod {
-                id: id.clone(),
+                id: id.to_string(),
                 action: *action,
             },
             Draft::Rename(id) => Change::RenamePod {
-                id: id.clone(),
+                id: id.to_string(),
                 name,
             },
             Draft::Deploy(_) => Change::Deploy {
@@ -223,11 +224,11 @@ impl Form {
                 size: self.size.parse().ok()?,
             },
             Draft::EditVolume(id) => Change::UpdateVolume {
-                id: id.clone(),
+                id: id.to_string(),
                 name,
                 size: self.size.parse().ok()?,
             },
-            Draft::DeleteVolume(id) => Change::DeleteVolume { id: id.clone() },
+            Draft::DeleteVolume(id) => Change::DeleteVolume { id: id.to_string() },
         })
     }
 

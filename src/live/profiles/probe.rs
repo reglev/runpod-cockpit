@@ -1,5 +1,6 @@
 //! Native read-only profile diagnostics. Never execute project configuration.
 use super::actions::{Failure, PodState, ProfileStatus, TotalState, TunnelState, VolumeState};
+use crate::domain::PodStatus;
 use runpod_cockpit::runpod::{Snapshot, proxy_endpoint};
 use runpod_plugin_api::{Kind, Profile};
 use std::{path::Path, time::Duration};
@@ -85,7 +86,7 @@ pub(crate) async fn inspect(
         .as_ref()
         .map_err(|e| Failure::Api(*e))?
         .iter()
-        .filter(|p| p.name == name && super::active_status(&p.status));
+        .filter(|p| p.name == name && PodStatus::of(p).is_active());
     let Some(pod) = matches.next() else {
         return Ok(ProfileStatus {
             pod: PodState::Stopped,
@@ -108,7 +109,9 @@ pub(crate) async fn inspect(
     } else {
         VolumeState::Unknown
     };
-    if pod.status != "RUNNING" || pod.runtime.as_ref().is_some_and(|r| r.uptime == Some(0)) {
+    if PodStatus::of(pod) != PodStatus::Running
+        || pod.runtime.as_ref().is_some_and(|r| r.uptime == Some(0))
+    {
         return Ok(ProfileStatus {
             volume,
             pod: PodState::Starting,

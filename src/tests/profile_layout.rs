@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::RunToken;
 use live::profiles::actions::{Action, Confirm, Running, Stage};
 use runpod_plugin_api::{Catalog, Kind, Profile};
 use std::{
@@ -348,7 +349,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             browser.log_action = Some(Action::Start);
             browser.log_profile = Some(PROFILE.into());
             browser.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Start,
                 kind: Kind::Llm,
@@ -389,7 +390,7 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
             let mut app = profiles_app(language);
             let labels = language.labels();
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,
@@ -444,7 +445,7 @@ fn live_profiles_banner_selects_active_profile_during_quiet_status() {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app_with_pods(language, vec![archive.clone()]);
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,
@@ -481,7 +482,7 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
                 total: live::profiles::actions::TotalState::NotReady,
             });
             app.live.profiles.running = Some(Running {
-                token: Arc::new(()),
+                token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 action: Action::Status,
                 kind: Kind::Llm,

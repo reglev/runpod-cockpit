@@ -8,6 +8,7 @@ use crate::{
     App, Msg,
     accounts::Error as AccountError,
     design::{GOLD, GREEN, MUTED, RED},
+    domain::VolumeId,
     i18n::Labels,
     live::{
         Edit, Event,
@@ -161,7 +162,7 @@ impl App {
             PodStage::StopFirst { can_stop } => {
                 let mut body = column![
                     text(labels.migrate_stop_first).color(GOLD),
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id))
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str()))
                         .color(MUTED)
                         .size(14),
                 ]
@@ -184,7 +185,7 @@ impl App {
             PodStage::Unavailable => {
                 let body = column![
                     text(labels.direct_migration_unavailable).color(GOLD),
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id))
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str()))
                         .color(MUTED)
                         .size(14),
                 ]
@@ -293,7 +294,7 @@ impl App {
                     }
                 }
                 let body = column![
-                    text(pod_summary(dialog.fresh.as_deref(), &dialog.pod_id)).color(MUTED),
+                    text(pod_summary(dialog.fresh.as_deref(), dialog.pod_id.as_str())).color(MUTED),
                     text(labels.pod_migration_hint).color(MUTED).size(13),
                     rows
                 ]
@@ -641,7 +642,7 @@ impl App {
             text(detail).color(self.design.colors().accent).size(14),
             row![btn(
                 labels.cancel_transfer,
-                Some(Msg::Live(Event::CancelRelocation(id.to_owned())))
+                Some(Msg::Live(Event::CancelVolumeMigration(VolumeId::from(id))))
             )]
             .spacing(8)
         ]
@@ -673,7 +674,7 @@ mod tests {
     use crate::{
         Language,
         accounts::{Event as AccountEvent, Source},
-        live::{Event as Live, Tab},
+        live::{Event as Live, Tab, relocate::VolumeMigrationFailure},
     };
     use runpod_cockpit::{
         runpod::{
@@ -1050,14 +1051,20 @@ mod tests {
         assert_eq!(snapshot.volumes.as_ref().unwrap().len(), 1);
         assert!(has(&app, labels.cancel_transfer));
         let token = transfer.cancel.clone();
-        send(&mut app, [Msg::Live(Live::CancelRelocation("vol1".into()))]);
+        send(
+            &mut app,
+            [Msg::Live(Live::CancelVolumeMigration("vol1".into()))],
+        );
         assert!(token.load(std::sync::atomic::Ordering::Relaxed));
         send(
             &mut app,
             [Msg::Live(Live::VolumeMigrationFinished(
                 "vol1".into(),
                 token,
-                Err((VolumeFailure::Cancelled, Some("vol-new".into()))),
+                Err(VolumeMigrationFailure {
+                    reason: VolumeFailure::Cancelled,
+                    target: Some("vol-new".into()),
+                }),
             ))],
         );
         assert!(app.live.transfers.volume_active.is_empty());

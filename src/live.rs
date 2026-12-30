@@ -7,13 +7,17 @@ pub(crate) mod profiles;
 pub(crate) mod relocate;
 pub(crate) mod ssh;
 pub(crate) mod starts;
-use crate::{App, Msg, accounts};
+use crate::{
+    App, Msg, accounts,
+    domain::{AccountId, PodId, PodStatus, RunToken, VolumeId},
+};
 pub(crate) use editor::{Draft, Edit, Form};
 pub(crate) use gpu::{Filter, Finder, Sort};
 use iced::Task;
 pub(crate) use images::{ImageEvent, ImagePicker};
 use relocate::{
-    PodMigration, PodStage, VolumeDialogStage, VolumeFailure, VolumeMigration, offer_block,
+    PodMigration, PodStage, Relocated, RelocationFailure, VolumeDialogStage, VolumeFailure,
+    VolumeMigration, VolumeMigrationFailure, offer_block,
 };
 use runpod_cockpit::runpod::{
     Error, Snapshot,
@@ -36,7 +40,7 @@ pub(crate) enum Tab {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     ProfileSnapshot(
-        Arc<()>,
+        RunToken,
         Arc<Snapshot>,
         Arc<Snapshot>,
         Result<profiles::actions::ProfileStatus, profiles::actions::Failure>,
@@ -58,33 +62,34 @@ pub(crate) enum Event {
     Confirm,
     Finished(Result<Option<String>, Error>),
     Deployed(Result<Arc<runpod_cockpit::runpod::Pod>, runpod_cockpit::runpod::start::Failure>),
-    Shell(String),
+    Shell(PodId),
     Identity(ssh::Identity),
-    Copy(String),
+    Copy(PodId),
     Alternatives,
     AlternativesLoaded(Result<Arc<Vec<Offer>>, Error>),
     S3Loaded(
-        String,
+        AccountId,
         Result<runpod_cockpit::vault::Secret, runpod_cockpit::vault::Error>,
     ),
     S3Input(String),
     SaveS3,
-    S3Saved(String, Result<(), runpod_cockpit::vault::Error>),
+    S3Saved(AccountId, Result<(), runpod_cockpit::vault::Error>),
     PickOffer(usize),
     ClosePicker,
     ClearOffer,
-    CancelRelocation(String),
-    OpenEndpoint(String, u16),
+    CancelRelocation(PodId),
+    CancelVolumeMigration(VolumeId),
+    OpenEndpoint(PodId, u16),
     RelocateFinished(
-        String,
+        PodId,
         Arc<std::sync::atomic::AtomicBool>,
-        Result<(String, Vec<String>), (String, Vec<String>)>,
+        Result<Relocated, RelocationFailure>,
     ),
-    MigratePod(String),
+    MigratePod(PodId),
     PodMigrationLoaded {
-        account: String,
+        account: AccountId,
         base: Arc<Snapshot>,
-        pod: String,
+        pod: PodId,
         fresh: Arc<Snapshot>,
         plan: Option<Box<Plan>>,
         offers: Result<Arc<Vec<Offer>>, Error>,
@@ -92,12 +97,12 @@ pub(crate) enum Event {
     PickMigrationOffer(usize),
     BackToMigrationOffers,
     ConfirmPodMigration,
-    MigrateStop(String),
-    MigrateVolume(String),
+    MigrateStop(PodId),
+    MigrateVolume(VolumeId),
     VolumeMigrationLoaded {
-        account: String,
+        account: AccountId,
         base: Arc<Snapshot>,
-        volume: String,
+        volume: VolumeId,
         fresh: Arc<Snapshot>,
         centers: Result<Arc<Vec<Center>>, Error>,
     },
@@ -105,9 +110,9 @@ pub(crate) enum Event {
     BackToVolumeTargets,
     ConfirmVolumeMigration,
     VolumeMigrationFinished(
-        String,
+        VolumeId,
         Arc<std::sync::atomic::AtomicBool>,
-        Result<String, (VolumeFailure, Option<String>)>,
+        Result<VolumeId, VolumeMigrationFailure>,
     ),
 }
 
@@ -118,24 +123,18 @@ pub(crate) enum Notice {
     ShellError,
     Copied,
     MissingS3,
-    Relocated {
-        pod: String,
-        volumes: Vec<String>,
-    },
-    RelocationFailed {
-        reason: String,
-        volumes: Vec<String>,
-    },
+    Relocated(Relocated),
+    RelocationFailed(RelocationFailure),
     VolumeMigrated {
-        source: String,
-        target: String,
+        source: VolumeId,
+        target: VolumeId,
     },
     VolumeMigrationCancelled {
-        target: Option<String>,
+        target: Option<VolumeId>,
     },
     VolumeMigrationFailed {
         reason: VolumeFailure,
-        target: Option<String>,
+        target: Option<VolumeId>,
     },
     EndpointError,
 }
@@ -143,7 +142,7 @@ pub(crate) enum Notice {
 #[derive(Debug, Default)]
 pub(crate) struct Dashboard {
     pub profiles: profiles::Browser,
-    pub monitors: std::collections::BTreeMap<String, monitor::Watch>,
+    pub monitors: std::collections::BTreeMap<PodId, monitor::Watch>,
     pub starts: starts::Jobs,
     pub transfers: relocate::Transfers,
     pub identities: ssh::Identities,
@@ -164,7 +163,7 @@ impl App {
                 .profiles
                 .running
                 .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(&r.token, &token))
+                .is_some_and(|r| r.token == token)
             {
                 return Task::none();
             }
@@ -204,7 +203,7 @@ impl App {
                     .profiles
                     .running
                     .as_ref()
-                    .is_some_and(|r| Arc::ptr_eq(&r.token, &token))
+                    .is_some_and(|r| r.token == token)
                 {
                     return Task::none();
                 }
@@ -343,6 +342,9 @@ impl App {
                         .cancel
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                return Task::none();
+            }
+            Event::CancelVolumeMigration(id) => {
                 if let Some(transfer) = self.live.transfers.volume_active.get(&id) {
                     transfer
                         .cancel
@@ -414,10 +416,13 @@ impl App {
                     source: volume,
                     target,
                 },
-                Err((VolumeFailure::Cancelled, target)) => {
-                    Notice::VolumeMigrationCancelled { target }
+                Err(VolumeMigrationFailure {
+                    reason: VolumeFailure::Cancelled,
+                    target,
+                }) => Notice::VolumeMigrationCancelled { target },
+                Err(VolumeMigrationFailure { reason, target }) => {
+                    Notice::VolumeMigrationFailed { reason, target }
                 }
-                Err((reason, target)) => Notice::VolumeMigrationFailed { reason, target },
             });
             return self
                 .accounts
@@ -445,11 +450,8 @@ impl App {
             }
             live.transfers.active.remove(&pod);
             live.notice = Some(match result {
-                Ok((new_pod, volumes)) => Notice::Relocated {
-                    pod: new_pod,
-                    volumes,
-                },
-                Err((reason, volumes)) => Notice::RelocationFailed { reason, volumes },
+                Ok(done) => Notice::Relocated(done),
+                Err(failure) => Notice::RelocationFailed(failure),
             });
             return self
                 .accounts
@@ -532,12 +534,12 @@ impl App {
                         && live.transfers.s3_secret.is_none()
                         && !live.transfers.s3_unavailable
                     {
-                        let id = session.account.id.clone();
+                        let id = AccountId::from(&session.account.id);
                         return Task::perform(
                             async move {
                                 let result = runpod_cockpit::vault::load_named(
                                     "runpod-cockpit.s3",
-                                    id.clone(),
+                                    id.to_string(),
                                 )
                                 .await;
                                 Event::S3Loaded(id, result)
@@ -557,12 +559,12 @@ impl App {
                 live.transfers.save_error = false;
                 let secret = runpod_cockpit::vault::Secret::new(key);
                 live.transfers.s3_secret = Some(secret.clone());
-                let id = session.account.id.clone();
+                let id = AccountId::from(&session.account.id);
                 return Task::perform(
                     async move {
                         let result = runpod_cockpit::vault::save_named(
                             "runpod-cockpit.s3",
-                            id.clone(),
+                            id.to_string(),
                             secret,
                         )
                         .await;
@@ -585,7 +587,7 @@ impl App {
                 live.notice = Some(Notice::Failure(error));
             }
             Event::Open(draft) => {
-                if matches!(&draft, Draft::Pod(id, _) | Draft::Rename(id) if live.transfers.busy(id))
+                if matches!(&draft, Draft::Pod(id, _) | Draft::Rename(id) if live.transfers.busy(id.as_str()))
                 {
                     return Task::none();
                 }
@@ -679,7 +681,7 @@ impl App {
                                 let copy = plan.disk.is_some()
                                     && live.editor.as_ref().is_some_and(|f| f.copy_disk);
                                 return self.begin_relocate(
-                                    id.clone(),
+                                    PodId::from(id),
                                     plan,
                                     offer,
                                     copy,
@@ -688,10 +690,10 @@ impl App {
                             }
                         }
                         live.editor = None;
-                        return self.update_start(starts::Message::Begin(id.clone(), migrate));
+                        return self.update_start(starts::Message::Begin(PodId::from(id), migrate));
                     }
                     live.editor = None;
-                    live.starts.jobs.remove(id);
+                    live.starts.jobs.remove(id.as_str());
                 }
                 live.editor = None;
                 live.busy = true;
@@ -724,7 +726,7 @@ impl App {
                         pods.iter()
                             .find(|p| p.id == id && live.ready(p) && p.http_ports().contains(&port))
                     })
-                    .and_then(|_| runpod_cockpit::runpod::proxy_endpoint(&id, port))
+                    .and_then(|_| runpod_cockpit::runpod::proxy_endpoint(id.as_str(), port))
                 else {
                     return Task::none();
                 };
@@ -734,7 +736,7 @@ impl App {
             }
             Event::Identity(identity) => live.identities.selected = identity,
             Event::MigratePod(id) => {
-                if live.transfers.busy(&id) {
+                if live.transfers.busy(id.as_str()) {
                     return Task::none();
                 }
                 live.editor = None;
@@ -744,7 +746,7 @@ impl App {
                 live.busy = true;
                 live.notice = None;
                 let client = session.client.clone();
-                let account = session.account.id.clone();
+                let account = AccountId::from(&session.account.id);
                 let base = snapshot.clone();
                 return Task::perform(
                     async move {
@@ -828,7 +830,10 @@ impl App {
                                     }
                                 }
                                 None => {
-                                    if !matches!(pod_data.status.as_str(), "EXITED" | "ERROR") {
+                                    if !matches!(
+                                        PodStatus::of(pod_data),
+                                        PodStatus::Exited | PodStatus::Error
+                                    ) {
                                         dialog.stage = PodStage::StopFirst {
                                             can_stop: pod_data.permits(Action::Stop),
                                         };
@@ -855,9 +860,11 @@ impl App {
                     let id = account.clone();
                     return Task::perform(
                         async move {
-                            let result =
-                                runpod_cockpit::vault::load_named("runpod-cockpit.s3", id.clone())
-                                    .await;
+                            let result = runpod_cockpit::vault::load_named(
+                                "runpod-cockpit.s3",
+                                id.to_string(),
+                            )
+                            .await;
                             Event::S3Loaded(id, result)
                         },
                         Msg::Live,
@@ -960,7 +967,7 @@ impl App {
                     live.notice = Some(Notice::Failure(Error::Conflict));
                     return Task::none();
                 };
-                if !pod.permits(Action::Stop) || live.transfers.busy(&id) {
+                if !pod.permits(Action::Stop) || live.transfers.busy(id.as_str()) {
                     live.notice = Some(Notice::Failure(Error::Conflict));
                     return Task::none();
                 }
@@ -976,7 +983,7 @@ impl App {
                 }
             }
             Event::MigrateVolume(id) => {
-                if live.transfers.volume_busy(&id) {
+                if live.transfers.volume_busy(id.as_str()) {
                     return Task::none();
                 }
                 live.editor = None;
@@ -986,7 +993,7 @@ impl App {
                 live.busy = true;
                 live.notice = None;
                 let client = session.client.clone();
-                let account = session.account.id.clone();
+                let account = AccountId::from(&session.account.id);
                 let base = snapshot.clone();
                 return Task::perform(
                     async move {
@@ -1059,9 +1066,11 @@ impl App {
                     let id = account.clone();
                     return Task::perform(
                         async move {
-                            let result =
-                                runpod_cockpit::vault::load_named("runpod-cockpit.s3", id.clone())
-                                    .await;
+                            let result = runpod_cockpit::vault::load_named(
+                                "runpod-cockpit.s3",
+                                id.to_string(),
+                            )
+                            .await;
                             Event::S3Loaded(id, result)
                         },
                         Msg::Live,

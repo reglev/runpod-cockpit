@@ -1,6 +1,7 @@
 //! Local profile packs are data, never executable plugins. Registration is
 //! account-scoped; the source can disappear after the workspace is created.
 use super::{Browser, Group, Message, Selection, workspace};
+use crate::domain::{AccountId, RunToken};
 use crate::settings;
 use iced::Task;
 use runpod_plugin_api::Kind;
@@ -151,10 +152,10 @@ pub(crate) enum Event {
     Source(String),
     Destination(String),
     Browse(bool),
-    Picked(Arc<()>, bool, Option<PathBuf>),
-    Found(Arc<()>, Arc<Vec<Plugin>>),
+    Picked(RunToken, bool, Option<PathBuf>),
+    Found(RunToken, Arc<Vec<Plugin>>),
     Install,
-    Installed(Arc<()>, Result<Plugin, Error>),
+    Installed(RunToken, Result<Plugin, Error>),
     Use(usize),
     Remove(usize),
 }
@@ -165,7 +166,7 @@ pub(crate) struct Plugins {
 }
 #[derive(Debug, Default)]
 pub(crate) struct Dialog {
-    token: Arc<()>,
+    token: RunToken,
     pub source: String,
     pub destination: String,
     pub found: Arc<Vec<Plugin>>,
@@ -181,21 +182,21 @@ fn read() -> Result<Registry, Error> {
     }
 }
 impl Plugins {
-    pub(crate) fn load(account: &str) -> Self {
+    pub(crate) fn load(account: &AccountId) -> Self {
         Self {
             saved: read()
                 .unwrap_or_default()
-                .remove(account)
+                .remove(account.as_str())
                 .unwrap_or_default(),
             dialog: None,
         }
     }
-    fn save(&self, account: &str) -> Result<(), Error> {
+    fn save(&self, account: &AccountId) -> Result<(), Error> {
         if cfg!(test) {
             return Ok(());
         }
         let mut registry = read()?;
-        registry.insert(account.into(), self.saved.clone());
+        registry.insert(account.to_string(), self.saved.clone());
         settings::write(
             settings::Key::Plugins,
             &serde_json::to_string(&registry).map_err(|_| Error::Io)?,
@@ -240,7 +241,7 @@ impl Browser {
         self.update(Message::Load, None)
     }
 
-    pub(super) fn plugin_event(&mut self, event: Event, account: &str) -> Task<Message> {
+    pub(super) fn plugin_event(&mut self, event: Event, account: &AccountId) -> Task<Message> {
         if let Event::Use(index) = event
             && self.plugins.dialog.is_none()
             && let Some(plugin) = self.plugins.saved.get(index).cloned()
@@ -274,7 +275,7 @@ impl Browser {
         }
         match event {
             Event::Close => self.plugins.dialog = None,
-            Event::Found(t, found) if Arc::ptr_eq(&t, &d.token) => d.found = found,
+            Event::Found(t, found) if t == d.token => d.found = found,
             Event::Source(path) => {
                 d.error = None;
                 d.source = path;
@@ -296,7 +297,7 @@ impl Browser {
                     move |path| Message::Plugin(Event::Picked(token.clone(), destination, path)),
                 );
             }
-            Event::Picked(t, destination, path) if Arc::ptr_eq(&t, &d.token) => {
+            Event::Picked(t, destination, path) if t == d.token => {
                 d.busy = false;
                 if let Some(path) = path {
                     d.error = None;
@@ -323,7 +324,7 @@ impl Browser {
                     move |result| Message::Plugin(Event::Installed(token.clone(), result)),
                 );
             }
-            Event::Installed(token, result) if Arc::ptr_eq(&token, &d.token) => {
+            Event::Installed(token, result) if token == d.token => {
                 d.busy = false;
                 match result {
                     Err(error) => d.error = Some(error),

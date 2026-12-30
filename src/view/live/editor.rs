@@ -675,7 +675,7 @@ impl App {
             }
             Draft::NewVolume | Draft::EditVolume(_) => {
                 if let Draft::EditVolume(id) = &form.draft {
-                    body = body.push(text(id));
+                    body = body.push(text(id.as_str()));
                 }
                 body = body.push(text(format!("{} · {} GB", form.tier, form.size)));
                 if let Some(cost) = self

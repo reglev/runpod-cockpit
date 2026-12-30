@@ -5,7 +5,10 @@ pub(crate) mod plugins;
 pub(super) mod probe;
 mod workspace;
 use super::{Event, Msg};
-use crate::settings;
+use crate::{
+    domain::{AccountId, PodId, PodStatus, RunToken},
+    settings,
+};
 use actions::{
     Action, Failure, Outcome, PodState, ProfileStatus, Running, Stage, TotalState, TunnelState,
     VolumeState,
@@ -31,19 +34,19 @@ pub(crate) enum Message {
     Group(Kind),
     Root(String),
     Load,
-    Loaded(Kind, Arc<()>, Option<Arc<Catalog>>),
+    Loaded(Kind, RunToken, Option<Arc<Catalog>>),
     Select(String),
     Auto(bool),
     Retry(bool),
     Delay(u64),
     Check,
     AutoCheck,
-    Inspect(Arc<()>),
-    Execute(Arc<()>, Box<runpod_workflows::Request>),
+    Inspect(RunToken),
+    Execute(RunToken, Box<runpod_workflows::Request>),
     ConfirmName(String),
-    Checked(Arc<()>, Result<ProfileStatus, Failure>),
+    Checked(RunToken, Result<ProfileStatus, Failure>),
     Probe,
-    Probed(Arc<()>, Option<bool>),
+    Probed(RunToken, Option<bool>),
     Start,
     Stop,
     Repair,
@@ -56,10 +59,10 @@ pub(crate) enum Message {
     RenameInput(String),
     RenameConfirm,
     RenameCancel,
-    Line(Arc<()>, String),
-    RetryAttempt(Arc<()>, u32),
-    RetryWait(Arc<()>, u32, u64),
-    Finished(Arc<()>, Outcome),
+    Line(RunToken, String),
+    RetryAttempt(RunToken, u32),
+    RetryWait(RunToken, u32, u64),
+    Finished(RunToken, Outcome),
 }
 
 pub(crate) fn msg(m: Message) -> Msg {
@@ -76,7 +79,7 @@ pub(crate) struct Selection {
 pub(crate) struct Group {
     pub selection: Selection,
     pub data: Option<Arc<Catalog>>,
-    pub loading: Option<Arc<()>>,
+    pub loading: Option<RunToken>,
     pub failed: bool,
 }
 
@@ -88,7 +91,7 @@ pub(crate) fn active_pod<'a>(profile: &Profile, snapshot: Option<&'a Snapshot>) 
         .as_ref()
         .ok()?
         .iter()
-        .filter(|p| p.name == name && active_status(&p.status));
+        .filter(|p| p.name == name && PodStatus::of(p).is_active());
     let pod = matches.next()?;
     matches.next().is_none().then_some(&pod.id)
 }
@@ -103,10 +106,10 @@ impl Group {
 #[derive(Debug)]
 pub(crate) struct Browser {
     pub plugins: plugins::Plugins,
-    probe_token: Option<Arc<()>>,
+    probe_token: Option<RunToken>,
     last_probe: Option<Instant>,
     pub diagnosing: bool,
-    account: Option<String>,
+    account: Option<AccountId>,
     pub kind: Kind,
     pub running: Option<Running>,
     pub logs: VecDeque<String>,
@@ -118,7 +121,7 @@ pub(crate) struct Browser {
     pub status_error: Option<Failure>,
     pub status_checked: Option<Instant>,
     pub pending: Option<actions::Confirm>,
-    pub source: Option<(String, String)>,
+    pub source: Option<actions::SourcePod>,
     pub confirm_name: String,
     pub guard_hours: Option<u32>,
     pub renaming: Option<String>,
@@ -189,7 +192,7 @@ fn preferences() -> Preferences {
     parse_preferences(settings::load(settings::Key::Profiles))
 }
 
-fn load_task(kind: Kind, root: PathBuf, token: Arc<()>) -> Task<Message> {
+fn load_task(kind: Kind, root: PathBuf, token: RunToken) -> Task<Message> {
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
@@ -201,13 +204,6 @@ fn load_task(kind: Kind, root: PathBuf, token: Arc<()>) -> Task<Message> {
             .flatten()
         },
         move |data| Message::Loaded(kind, token.clone(), data),
-    )
-}
-
-fn active_status(status: &str) -> bool {
-    matches!(
-        status,
-        "RUNNING" | "STARTING" | "PROVISIONING" | "RESTARTING"
     )
 }
 
@@ -253,7 +249,7 @@ fn find_conflict(
     let selected_pod = profile.pod_name.as_deref();
     if pods
         .iter()
-        .any(|pod| active_status(&pod.status) && Some(pod.name.as_str()) == selected_pod)
+        .any(|pod| PodStatus::of(pod).is_active() && Some(pod.name.as_str()) == selected_pod)
     {
         return None;
     }
@@ -272,7 +268,7 @@ fn find_conflict(
     if volume_ids.is_empty() {
         return None;
     }
-    for pod in pods.iter().filter(|pod| active_status(&pod.status)) {
+    for pod in pods.iter().filter(|pod| PodStatus::of(pod).is_active()) {
         let uses_volume = pod.mounts.as_ref().is_some_and(|mounts| {
             mounts
                 .network
@@ -314,10 +310,15 @@ impl Browser {
             .is_some_and(|r| r.action != Action::Status)
     }
     pub(crate) fn open(&mut self, account: &str) {
-        if self.account.as_deref() == Some(account) {
+        if self
+            .account
+            .as_ref()
+            .is_some_and(|current| current == account)
+        {
             return;
         }
-        let mut prefs = preferences().remove(account).unwrap_or_default();
+        let account = AccountId::from(account);
+        let mut prefs = preferences().remove(account.as_str()).unwrap_or_default();
         let mut group = |kind: Kind, path: &str| Group {
             selection: prefs.remove(kind.id()).unwrap_or_else(|| Selection {
                 root: path.into(),
@@ -325,13 +326,13 @@ impl Browser {
             }),
             ..Group::default()
         };
-        let plugins = plugins::Plugins::load(account);
+        let plugins = plugins::Plugins::load(&account);
         let kind = plugins
             .saved
             .last()
             .map_or(Kind::Llm, plugins::Plugin::kind);
         *self = Self {
-            account: Some(account.into()),
+            account: Some(account),
             plugins,
             kind,
             llm: group(Kind::Llm, "../runpod-plugins/llm"),
@@ -450,7 +451,7 @@ impl Browser {
         Some((self.kind, profile, PathBuf::from(&group.selection.root)))
     }
 
-    fn save_selection(&self, account: &str) {
+    fn save_selection(&self, account: &AccountId) {
         if cfg!(test) {
             return;
         }
@@ -459,7 +460,7 @@ impl Browser {
             return;
         };
         let mut prefs = parse_preferences(stored);
-        prefs.entry(account.to_owned()).or_default().insert(
+        prefs.entry(account.to_string()).or_default().insert(
             self.kind.id().into(),
             Selection {
                 root: self.current().selection.root.clone(),
@@ -485,7 +486,7 @@ impl Browser {
         let Some(pod) = active_pod(&profile, snapshot).map(str::to_owned) else {
             return Task::none();
         };
-        let token = Arc::new(());
+        let token = RunToken::new();
         self.probe_token = Some(token.clone());
         Task::perform(
             async move { probe::check(&root, &profile.id, &pod).await },
@@ -500,7 +501,7 @@ impl Browser {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.reset_probe();
-        let token = Arc::new(());
+        let token = RunToken::new();
         self.trusted = true;
         self.percent = None;
         self.running = Some(Running {
@@ -547,7 +548,7 @@ impl Browser {
             kind,
             profile: profile.id,
             action,
-            source: self.source.take(),
+            source: self.source.take().map(actions::SourcePod::into_pair),
         };
         Task::done(Message::Execute(token, Box::new(request)))
     }
@@ -559,10 +560,10 @@ impl Browser {
             .and_then(|pods| {
                 let mut matches = pods.iter().filter(|p| Some(p.name.as_str()) == name);
                 let pod = matches.next()?;
-                matches
-                    .next()
-                    .is_none()
-                    .then(|| (pod.id.clone(), pod.name.clone()))
+                matches.next().is_none().then(|| actions::SourcePod {
+                    id: PodId::from(&pod.id),
+                    name: pod.name.clone(),
+                })
             });
         self.guard_hours = self.selected_context().and_then(|(kind, p, root)| {
             runpod_workflows::guard_hours(&root, kind, &p.id)
@@ -576,7 +577,7 @@ impl Browser {
             Some(actions::Confirm::Stop) => self
                 .source
                 .as_ref()
-                .is_some_and(|(_, name)| !name.is_empty() && self.confirm_name == *name),
+                .is_some_and(|pod| !pod.name.is_empty() && self.confirm_name == pod.name),
             Some(actions::Confirm::InPlace) => self.source.is_some(),
             Some(_) => true,
             None => false,
@@ -747,7 +748,7 @@ impl Browser {
                 if let Some(path) = root.to_str() {
                     self.group(kind).selection.root = path.into();
                 }
-                let token = Arc::new(());
+                let token = RunToken::new();
                 self.group(kind).loading = Some(token.clone());
                 self.group(kind).failed = false;
                 self.invalidate_status();
@@ -760,7 +761,7 @@ impl Browser {
                 if !group
                     .loading
                     .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &token))
+                    .is_some_and(|current| *current == token)
                 {
                     return Task::none();
                 }
@@ -817,11 +818,7 @@ impl Browser {
             }
             Message::Probe => return Task::none(),
             Message::Probed(token, result) => {
-                if !self
-                    .probe_token
-                    .as_ref()
-                    .is_some_and(|t| Arc::ptr_eq(t, &token))
-                {
+                if !self.probe_token.as_ref().is_some_and(|t| *t == token) {
                     return Task::none();
                 }
                 self.probe_token = None;
@@ -886,10 +883,13 @@ impl Browser {
             }
             Message::ConfirmName(_) => return Task::none(),
             Message::Confirm if !busy && self.can_confirm() => {
-                if let Some((id, name)) = &self.source
+                if let Some(source) = &self.source
                     && !snapshot
                         .and_then(|s| s.pods.as_ref().ok())
-                        .is_some_and(|pods| pods.iter().any(|p| p.id == *id && p.name == *name))
+                        .is_some_and(|pods| {
+                            pods.iter()
+                                .any(|p| p.id == source.id && p.name == source.name)
+                        })
                 {
                     self.pending = None;
                     self.status_error =
@@ -988,7 +988,7 @@ impl Browser {
                         self.rename_error = None;
                         self.invalidate_status();
                         self.renamed = Some(new);
-                        let token = Arc::new(());
+                        let token = RunToken::new();
                         self.group(kind).loading = Some(token.clone());
                         self.group(kind).failed = false;
                         return load_task(kind, root, token);
@@ -1005,7 +1005,7 @@ impl Browser {
                 let Some(running) = &mut self.running else {
                     return Task::none();
                 };
-                if !Arc::ptr_eq(&running.token, &token) {
+                if running.token != token {
                     return Task::none();
                 }
                 let previous = running.stage;
@@ -1027,7 +1027,7 @@ impl Browser {
             }
             Message::RetryAttempt(token, attempt) => {
                 if let Some(running) = &mut self.running
-                    && Arc::ptr_eq(&running.token, &token)
+                    && running.token == token
                 {
                     running.attempt = attempt;
                     self.percent = None;
@@ -1038,7 +1038,7 @@ impl Browser {
             }
             Message::RetryWait(token, attempt, delay) => {
                 if let Some(running) = &mut self.running
-                    && Arc::ptr_eq(&running.token, &token)
+                    && running.token == token
                 {
                     running.stage = Stage::Provisioning;
                     self.percent = None;
@@ -1050,9 +1050,7 @@ impl Browser {
             Message::Inspect(_) | Message::Execute(..) => return Task::none(), // Dispatched with the authenticated client by App.
             Message::Checked(token, result) => {
                 if !self.running.as_ref().is_some_and(|r| {
-                    r.action == Action::Status
-                        && r.kind == self.kind
-                        && Arc::ptr_eq(&token, &r.token)
+                    r.action == Action::Status && r.kind == self.kind && token == r.token
                 }) {
                     return Task::none();
                 }
@@ -1077,7 +1075,7 @@ impl Browser {
                 if !self
                     .running
                     .as_ref()
-                    .is_some_and(|r| r.action != Action::Status && Arc::ptr_eq(&token, &r.token))
+                    .is_some_and(|r| r.action != Action::Status && token == r.token)
                 {
                     return Task::none();
                 }
@@ -1136,7 +1134,7 @@ mod tests {
 
     fn running(action: Action) -> Running {
         Running {
-            token: Arc::new(()),
+            token: RunToken::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             action,
             kind: Kind::Llm,
@@ -1466,7 +1464,7 @@ mod tests {
         browser.trusted = false;
         let now = Instant::now();
         assert!(browser.due(now).is_none());
-        let token = Arc::new(());
+        let token = RunToken::new();
         browser.llm.loading = Some(token.clone());
         let data = browser.llm.data.clone();
         let _ = browser.update(Message::Loaded(Kind::Llm, token, data), None);
@@ -1688,7 +1686,7 @@ mod tests {
         let _ = browser.update(Message::Probe, Some(&snapshot));
         let token = browser.probe_token.clone().expect("probe started");
 
-        let stale = Arc::new(());
+        let stale = RunToken::new();
         let _ = browser.update(Message::Probed(stale, Some(false)), None);
         assert!(browser.running.is_none());
         assert!(!browser.diagnosing);
@@ -1697,7 +1695,7 @@ mod tests {
             browser
                 .probe_token
                 .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &token)),
+                .is_some_and(|current| *current == token),
             "stale probe token must be ignored"
         );
 
