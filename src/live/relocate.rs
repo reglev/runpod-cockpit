@@ -965,8 +965,12 @@ mod tests {
             s3_secret: Some(runpod_cockpit::vault::Secret::new("s3_saved_canary".into())),
             ..Transfers::default()
         };
-        let output = format!("{transfers:?}");
+        let typing = Msg::Live(Event::S3(crate::live::S3Event::Input(
+            "s3_event_canary".into(),
+        )));
+        let output = format!("{transfers:?} {typing:?}");
         assert!(output.contains("Transfers"));
+        assert!(output.contains("Input"));
         assert!(!output.contains("canary"), "{output}");
     }
 

@@ -7,12 +7,31 @@ use runpod_cockpit::vault::{self, Secret};
 
 const VAULT_ENTRY: &str = "runpod-cockpit.s3";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum Event {
     Loaded(AccountId, Result<Secret, vault::Error>),
+    /// The key as typed so far. Never formatted.
     Input(String),
     Save,
     Saved(AccountId, Result<(), vault::Error>),
+}
+
+// `Input` carries the key in clear on every keystroke, so it is redacted.
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loaded(account, result) => f
+                .debug_tuple("Loaded")
+                .field(account)
+                .field(result)
+                .finish(),
+            Self::Input(_) => f.write_str("Input([REDACTED])"),
+            Self::Save => f.write_str("Save"),
+            Self::Saved(account, result) => {
+                f.debug_tuple("Saved").field(account).field(result).finish()
+            }
+        }
+    }
 }
 
 impl Event {
