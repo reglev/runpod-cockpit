@@ -615,7 +615,10 @@ fn live_deploy_retry_controls_stay_visible_without_scrolling_at_minimum_size() {
             ))))],
         );
         let template: runpod_cockpit::runpod::images::Template = serde_json::from_str(
-            r#"{"id":"test-template","name":"Test Template","image":"test/image:latest","disk":20,"official":true,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":1}}"#,
+            r#"{"id":"test-template","name":"Test Template","image":"test/image:latest","disk":20,
+                "official":true,"verified":true,"category":"NVIDIA","serverless":false,
+                "gpuCompatibility":{"incompatibleGpuTypeIds":[]},
+                "stats":{"deployersLast30Days":1}}"#,
         )
         .unwrap();
         let form = app.live.editor.as_mut().unwrap();

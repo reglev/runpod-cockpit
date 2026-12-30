@@ -79,9 +79,11 @@ pub(crate) fn snapshot() -> Arc<Snapshot> {
     ]))
     .expect("valid demo pods");
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"},
+        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"},
         {"id":"vol02","name":"LLM · Models","size":150,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD","dataCenter":"US-KS-2"}
+        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD",
+            "dataCenter":"US-KS-2"}
     ]))
     .expect("valid demo volumes");
     Arc::new(Snapshot {
@@ -238,7 +240,8 @@ pub(crate) fn templates(community: bool) -> Arc<Vec<Template>> {
     let source = if community {
         serde_json::json!([
             {
-                "id":"community-comfyui","name":"ComfyUI Community","image":"community/comfyui:latest",
+                "id":"community-comfyui","name":"ComfyUI Community",
+                    "image":"community/comfyui:latest",
                 "disk":50,"official":false,"verified":false,"category":"NVIDIA","serverless":false,
                 "gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":120}
             },
