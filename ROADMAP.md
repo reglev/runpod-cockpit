@@ -7,12 +7,12 @@
 | Area | Status | Next step |
 |---|---|---|
 | M0 | `runpod-rs`: shared profile types, catalog v1 and local reader | Schemas for actions, progress, errors and version negotiation |
-| M1 | `runpod-rs` with `runpod-core`, `runpod-plugin-api`, `runpod-profile-cli` and `rp`; `runpod-plugins` (plugin folders `llm/` and `comfyui/`) pins a fixed revision, and both plugin families are served by the single `rp` binary. | Clarify releases and authentication of the private dependency for CI, service and tunnel checks |
+| M1 | `runpod-rs` with `runpod-core`, `runpod-plugin-api`, `runpod-profile-cli` and `rp`; `runpod-plugins` (plugin folders `llm/` and `comfyui/`) pins a fixed revision, and both plugin families are served by the single `rp` binary. | Clarify releases of the shared crates; service and tunnel checks |
 | M2 | Manifest-based [profile packages](docs/PLUGINS.md) for LLM and ComfyUI with their own workspace per account. | Version negotiation for additional runtimes |
 | M3/M4 | Profile catalog, renaming, pod and volume assignment, HTTP service check and tunnel monitoring natively in Rust. Start, repair, in-place switch and stop via `runpod-workflows` with system OpenSSH, without a local shell. | End-to-end tests with real resources per operating system and engine, including `stopAt` and S3 copy. |
 | M5 | Planned | Verify native packages on all target platforms |
 
-The shared libraries live in `reglev/runpod-rs`. The Cockpit and the plugin repository depend on it via Git revisions; no shared workspace is needed locally. The manifests in `runpod-plugins` (`llm/` and `comfyui/`) describe the later package structure and do not trigger any program execution themselves. The repositories are private; CI and other machines therefore need access to `runpod-rs` via HTTPS (e.g. `gh auth login`), whereas SSH is used only to reach Runpod pods.
+The shared libraries live in `reglev/runpod-rs`. The Cockpit and the plugin repository depend on it via Git revisions; no shared workspace is needed locally. The manifests in `runpod-plugins` (`llm/` and `comfyui/`) describe the later package structure and do not trigger any program execution themselves. The repositories are public; Cargo fetches `runpod-rs` over HTTPS without credentials, whereas SSH is used only to reach Runpod pods.
 
 ## Architectural principle: complement `runpodctl`
 
@@ -38,7 +38,7 @@ Both plugin families are served by the single, independently installable `rp` CL
 
 | Building block | Responsibility |
 |---|---|
-| `runpod-core` (from the UI-independent services in `src/lib.rs`) | REST v2, accounts, vault, pod and volume actions, container status, migration and S3. Usable as a versioned Rust crate without iced. |
+| `runpod-core` (in `runpod-rs`, `crates/core`; formerly the UI-independent services of the Cockpit) | REST v2, accounts, vault, pod and volume actions, container status, migration and S3. Usable as a versioned Rust crate without iced. |
 | `runpod-plugins/llm` | LLM profiles served by `rp`, Strata, llama.cpp, vLLM, Ollama, model status, tunnel and confirmed engine switch. |
 | `runpod-plugins/comfyui` | ComfyUI profiles served by `rp`, service readiness, later batch and resume. |
 | Cockpit | Register add-ons, select account and profile, check and confirm actions, show progress, assign resources across groups. General pod and volume management stays in the base program. |
@@ -128,3 +128,32 @@ The resource ID and the container status are reconciled with the core. Only a po
 - Only after offline acceptance, a limited live test with separate test resources within the agreed total budget of 2 USD, if still available. Document costs and remaining resources. No automatic deletions.
 
 **First delivery: M0–M2 for both plugin families.** This allows real profiles to be selected and checked in the native `rp` CLI and in the Cockpit while the existing scripts remain usable. In M0 define the publication of the shared Rust crates, before M3 select the LLM pilot engine.
+
+## 6. Ideas beyond the profile milestones
+
+These ideas concern the base program and the SDK, not the profile add-ons. They came up while testing 0.3.0 and are not scheduled. Each one is a separate piece of work.
+
+### Trust the system certificate store
+
+- **Why:** Behind a proxy that inspects TLS (seen with Zscaler), the Cockpit reports "Could not reach the Runpod API". `runpod-core` builds `reqwest` with `rustls-tls`, which uses built-in root certificates and ignores the certificate store of the operating system. The proxy certificate is rejected with `UnknownIssuer`. The error comes and goes when only IPv4 or only IPv6 is inspected. The handbook describes the symptom under [Troubleshooting](docs/HANDBOOK.md#troubleshooting).
+- **Proposal:** In `runpod-rs`, switch `reqwest` to `rustls-tls-native-roots`, then raise the pinned revision in the Cockpit. Report a rejected certificate as its own error instead of "unreachable".
+- **To weigh:** The program then trusts everything in the system store, so an inspecting proxy can read the traffic that carries the API key.
+
+### Find every template
+
+- **Why:** The image picker does not show all templates. "Popular" loads only the first 100 community templates, because `Runpod::templates` requests a single page, while "Curated" pages through all official and verified ones. The search filters only what is loaded. Templates that do not fit the chosen GPU are hidden without a hint.
+- **Proposal:** Page through the community templates in `runpod-rs`, or pass the search term to the server if the API supports it. In the Cockpit, show how many templates are hidden for the chosen GPU.
+- **Open:** Whether private templates of the account are available through the same endpoint.
+
+### Minimum CUDA version when creating a pod
+
+- **Why:** An image can require a newer CUDA version than the host offers, for example CUDA 13.2. Today this shows only after the paid start has failed, when the Cockpit reads `cuda>=…` from the host error. The limit comes from the driver of the individual host, not from the GPU model, so a fixed list per GPU model would be inaccurate.
+- **Proposal:** Estimate the requirement from the image name (`cuda12.8`, `cu128`), offer it as an editable field in the form and pass it to Runpod as `minCudaVersion`, as the migration already does. If no host matches, the existing capacity retry applies. A small built-in list can cover known images whose name does not state the version.
+- **Open:** Whether the API accepts `minCudaVersion` for a regular deploy in the same way as for a migration.
+
+### Favorites for pod configurations
+
+- **Why:** The same combinations of GPU, image or template and settings are created again and again.
+- **Decided:** A hand-maintained list is enough to start with. A favorite keeps the settings as they are in the form when it is saved, including the data center. The list appears at least in the overview.
+- **Proposal:** Save from the review step. A click on a favorite opens the form filled in and goes to the review; creating the pod remains a second, confirming click, because prices and availability may have changed and nothing paid is created without confirmation. Store the list per account next to the other preferences.
+- **Open:** What happens when the GPU type, data center, template or volume of a favorite no longer exists; renaming, ordering and removing; whether the demo shows sample favorites.
