@@ -82,16 +82,16 @@ fn profiles_app_with_pods(language: Language, pods: Vec<runpod_cockpit::runpod::
     );
     let browser = &mut app.live.profiles;
     browser.kind = Kind::Llm;
-    browser.auto = false;
+    browser.options.auto = false;
     let group = browser.current_mut();
     group.selection.root = "/synthetic/profiles/layout/project".into();
     group.selection.id = Some(PROFILE.into());
     group.data = Some(synthetic_catalog());
     group.loading = None;
     group.failed = false;
-    browser.logs = synthetic_logs();
-    browser.log_action = Some(Action::Tunnel);
-    browser.log_profile = Some(PROFILE.into());
+    browser.log.lines = synthetic_logs();
+    browser.log.action = Some(Action::Tunnel);
+    browser.log.profile = Some(PROFILE.into());
     app
 }
 
@@ -210,7 +210,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
         for size in [Size::new(860., 640.), Size::new(1180., 820.)] {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app_with_pods(language, vec![studio_pod()]);
-            app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
+            app.live.profiles.health.report = Some(live::profiles::actions::ProfileStatus {
                 volume: live::profiles::actions::VolumeState::Ready,
                 pod: live::profiles::actions::PodState::RunningUnresponsive,
                 tunnel: live::profiles::actions::TunnelState::Missing,
@@ -241,7 +241,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Start),
                 "{case}: Start should wait for confirmation"
             );
@@ -260,7 +260,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.pending.is_none());
+            assert!(app.live.profiles.review.pending.is_none());
 
             // Stop (remove pod) also only opens confirmation.
             let message = click_capture(&mut app, size, labels.remove_pod, &case);
@@ -273,7 +273,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Stop),
                 "{case}: remove_pod should wait for confirmation"
             );
@@ -306,7 +306,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.pending.is_none());
+            assert!(app.live.profiles.review.pending.is_none());
 
             // Rename opens its form, but confirmation is not applied because
             // it would write project files and saved preferences.
@@ -319,7 +319,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Rename emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert_eq!(app.live.profiles.renaming.as_deref(), Some(PROFILE));
+            assert_eq!(app.live.profiles.rename.editing.as_deref(), Some(PROFILE));
             for label in [labels.profile_new_name, labels.apply, labels.cancel] {
                 assert_text_visible(&app, size, label, &case);
             }
@@ -332,7 +332,7 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
                 "{case}: Rename cancel emitted {message:?}"
             );
             apply_offline(&mut app, message, &case);
-            assert!(app.live.profiles.renaming.is_none());
+            assert!(app.live.profiles.rename.editing.is_none());
 
             // A real check would contact Runpod, so only verify the
             // rendered control and its message.
@@ -345,9 +345,9 @@ fn live_profiles_fit_the_screen_and_work_offline_in_all_languages() {
 
             // Synthetic running state with lots of logs; no script or cloud call.
             let browser = &mut app.live.profiles;
-            browser.logs = synthetic_logs();
-            browser.log_action = Some(Action::Start);
-            browser.log_profile = Some(PROFILE.into());
+            browser.log.lines = synthetic_logs();
+            browser.log.action = Some(Action::Start);
+            browser.log.profile = Some(PROFILE.into());
             browser.running = Some(Running {
                 token: RunToken::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -400,7 +400,7 @@ fn live_profiles_quiet_status_check_keeps_checking_label_and_profile_selection()
                 started: Instant::now(),
                 cancelling: false,
             });
-            assert!(app.live.profiles.status.is_none());
+            assert!(app.live.profiles.health.report.is_none());
 
             assert_text_visible(&app, size, labels.profile_status_checking, &case);
             let mut ui = screen(&app, size);
@@ -475,7 +475,7 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
             let case = format!("{language:?} {}x{}", size.width, size.height);
             let mut app = profiles_app(language);
             let labels = language.labels();
-            app.live.profiles.status = Some(live::profiles::actions::ProfileStatus {
+            app.live.profiles.health.report = Some(live::profiles::actions::ProfileStatus {
                 volume: live::profiles::actions::VolumeState::Ready,
                 pod: live::profiles::actions::PodState::Ready,
                 tunnel: live::profiles::actions::TunnelState::Missing,
@@ -504,7 +504,7 @@ fn live_profiles_quiet_status_check_shows_tunnel_repair_and_opens_confirm() {
             );
             apply_offline(&mut app, message, &case);
             assert_eq!(
-                app.live.profiles.pending,
+                app.live.profiles.review.pending,
                 Some(Confirm::Tunnel),
                 "{case}: tunnel repair should open its confirmation"
             );

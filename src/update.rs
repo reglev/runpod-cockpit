@@ -33,8 +33,8 @@ impl App {
                         session.client.clone(),
                         *request,
                         run,
-                        b.retry,
-                        b.delay,
+                        b.options.retry,
+                        b.options.delay,
                     )
                     .map(msg);
                 }
@@ -107,9 +107,9 @@ impl App {
                 self.refresh();
                 self.note(LogEntry::Repaired);
             }
-            Msg::Retry(v) => self.retry = v,
-            Msg::Delay(v) => self.delay = v,
-            Msg::Auto(v) => self.auto = v,
+            Msg::Retry(v) => self.options.retry = v,
+            Msg::Delay(v) => self.options.delay = v,
+            Msg::Auto(v) => self.options.auto = v,
             Msg::Tick(now) => {
                 self.tick(now);
                 if !self.live.busy
@@ -260,7 +260,9 @@ impl App {
             self.data.profiles[self.data.current].pod = Pod::Running;
             self.note(LogEntry::Ready);
             self.refresh();
-        } else if self.auto && now.duration_since(self.last_check) >= Duration::from_secs(15) {
+        } else if self.options.auto
+            && now.duration_since(self.last_check) >= Duration::from_secs(15)
+        {
             self.refresh();
             self.note(LogEntry::AutoRefreshed);
         }

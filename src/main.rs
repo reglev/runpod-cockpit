@@ -138,6 +138,25 @@ enum Msg {
     Confirm,
     CopySsh(usize),
 }
+/// Start preferences of the offline demo.
+#[derive(Debug)]
+struct StartOptions {
+    retry: bool,
+    /// Seconds between retries as typed; validated before a start.
+    delay: String,
+    auto: bool,
+}
+
+impl Default for StartOptions {
+    fn default() -> Self {
+        Self {
+            retry: true,
+            delay: live::starts::DEFAULT_SECONDS.to_string(),
+            auto: true,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct App {
     live: live::Dashboard,
@@ -158,9 +177,7 @@ struct App {
     status: Content,
     log: Content,
     entries: std::collections::VecDeque<LogEntry>,
-    retry: bool,
-    delay: String,
-    auto: bool,
+    options: StartOptions,
     // Refresh, simulated startup and animation clocks
     last_check: Instant,
     starting: Option<Instant>,
@@ -192,9 +209,7 @@ impl App {
             status: Content::new(),
             log: Content::new(),
             entries: std::collections::VecDeque::new(),
-            retry: true,
-            delay: live::starts::DEFAULT_SECONDS.to_string(),
-            auto: true,
+            options: StartOptions::default(),
             last_check: now,
             starting: None,
             last_frame: now,
@@ -235,7 +250,7 @@ impl App {
             return Subscription::none();
         } else if self.starting.is_some() {
             200
-        } else if self.auto {
+        } else if self.options.auto {
             1000
         } else {
             return Subscription::none();
@@ -293,8 +308,9 @@ impl App {
     }
 
     fn valid_delay(&self) -> bool {
-        !self.retry
+        !self.options.retry
             || self
+                .options
                 .delay
                 .parse::<u32>()
                 .is_ok_and(|s| (5..=3600).contains(&s))

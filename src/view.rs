@@ -211,11 +211,11 @@ impl App {
         ]
         .spacing(9);
         let options = row![
-            checkbox(self.retry)
+            checkbox(self.options.retry)
                 .label(labels.retry)
                 .on_toggle(Msg::Retry),
-            text_input("30", &self.delay)
-                .on_input_maybe(self.retry.then_some(Msg::Delay))
+            text_input("30", &self.options.delay)
+                .on_input_maybe(self.options.retry.then_some(Msg::Delay))
                 .width(70),
             text(if valid_delay {
                 labels.seconds
@@ -224,7 +224,9 @@ impl App {
             })
             .color(if valid_delay { MUTED } else { RED }),
             gap(),
-            checkbox(self.auto).label(labels.auto).on_toggle(Msg::Auto)
+            checkbox(self.options.auto)
+                .label(labels.auto)
+                .on_toggle(Msg::Auto)
         ]
         .align_y(Center)
         .spacing(9);

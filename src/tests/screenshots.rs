@@ -126,7 +126,7 @@ fn render_profiles_readme() {
     app.accounts.session.as_mut().unwrap().account.name = "Beispielstudio".into();
     let browser = &mut app.live.profiles;
     browser.kind = Kind::Llm;
-    browser.auto = true;
+    browser.options.auto = true;
     let group = browser.current_mut();
     group.selection.root = "/synthetic/projects/llm-studio".into();
     group.selection.id = Some("studio".into());
@@ -163,17 +163,17 @@ fn render_profiles_readme() {
             },
         ],
     }));
-    browser.status = Some(ProfileStatus {
+    browser.health.report = Some(ProfileStatus {
         volume: VolumeState::Ready,
         pod: PodState::Ready,
         tunnel: TunnelState::Ready,
         total: TotalState::Ready,
     });
-    browser.log_action = Some(Action::Status);
-    browser.log_profile = Some("studio".into());
-    browser.log_status = Some((
-        std::time::Duration::from_millis(536),
-        Ok(browser.status.unwrap()),
-    ));
+    browser.log.action = Some(Action::Status);
+    browser.log.profile = Some("studio".into());
+    browser.log.status = Some(live::profiles::TimedStatus {
+        elapsed: std::time::Duration::from_millis(536),
+        result: Ok(browser.health.report.unwrap()),
+    });
     capture(&app, "profiles", 760.);
 }

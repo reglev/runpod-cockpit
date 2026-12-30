@@ -33,6 +33,10 @@ pub(crate) enum Edit {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent form checkboxes, not states of one machine"
+)]
 pub(crate) struct Form {
     pub deploy_error: Option<runpod_cockpit::runpod::start::Failure>,
     pub draft: Draft,
