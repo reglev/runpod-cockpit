@@ -1114,7 +1114,8 @@ impl Browser {
                 }
                 return Task::none();
             }
-            Message::Inspect(_) | Message::Execute(..) => return Task::none(), // Dispatched with the authenticated client by App.
+            // Dispatched with the authenticated client by App.
+            Message::Inspect(_) | Message::Execute(..) => return Task::none(),
             Message::Checked(token, result) => {
                 if !self.running.as_ref().is_some_and(|r| {
                     r.action == Action::Status && r.kind == self.kind && token == r.token
@@ -1422,7 +1423,8 @@ mod tests {
             std::fs::write(
                 dir.join("config.env"),
                 format!(
-                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\nINPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
+                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\n\
+                        INPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
                 ),
             )
             .unwrap();
@@ -1461,7 +1463,8 @@ mod tests {
             std::fs::write(
                 dir.join("config.env"),
                 format!(
-                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\nINPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
+                    "POD_NAME={pod}\nVOLUME_NAME=shared\nINPLACE_SWITCH=1\n\
+                        INPLACE_POD_NAMES=\"pod-selected pod-active\"\n"
                 ),
             )
             .unwrap();

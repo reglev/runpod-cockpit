@@ -51,7 +51,8 @@ fn main() -> iced::Result {
         println!("Runpod Cockpit {VERSION}");
         if matches!(option, Some("--help" | "-h")) {
             println!(
-                "Usage: runpod-cockpit [--demo | --version | --help]\n  --demo  Open the offline demo without connecting to Runpod"
+                "Usage: runpod-cockpit [--demo | --version | --help]\n  --demo  Open the offline \
+                    demo without connecting to Runpod"
             );
         }
         return Ok(());

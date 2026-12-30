@@ -95,8 +95,11 @@ impl App {
         match event {
             Event::Deployed(result) => return self.deployed(result),
             Event::Open(draft) => {
-                if matches!(&draft, Draft::Pod(id, _) | Draft::Rename(id) if live.transfers.busy(id.as_str()))
-                {
+                let pod_in_transfer = match &draft {
+                    Draft::Pod(id, _) | Draft::Rename(id) => live.transfers.busy(id.as_str()),
+                    _ => false,
+                };
+                if pod_in_transfer {
                     return Task::none();
                 }
                 live.transfers.pod_migration = None;
@@ -262,8 +265,15 @@ impl App {
         let Some(change) = live.editor.as_ref().and_then(Form::confirmed) else {
             return Task::none();
         };
-        if matches!(&change,Change::Deploy{volume:Some(id),..}|Change::UpdateVolume{id,..}|Change::DeleteVolume{id} if live.transfers.volume_busy(id))
-        {
+        let volume_in_transfer = match &change {
+            Change::Deploy {
+                volume: Some(id), ..
+            }
+            | Change::UpdateVolume { id, .. }
+            | Change::DeleteVolume { id } => live.transfers.volume_busy(id),
+            _ => false,
+        };
+        if volume_in_transfer {
             live.notice = Some(Notice::Failure(Error::Conflict));
             return Task::none();
         }

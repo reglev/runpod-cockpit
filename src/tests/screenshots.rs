@@ -38,15 +38,24 @@ fn render_readme() {
     app.design = Design::Aurora;
     app.phase = 2.2;
     let pods = serde_json::from_value(serde_json::json!([
-        {"id":"studio01","name":"ComfyUI · Studio","status":"RUNNING","gpu":{"id":"RTX 4090","count":1},"cost":0.59,"dataCenterId":"EU-RO-1","runtime":{"uptime":810},"ports":["8188/http"],"actions":["restart","stop","terminate"]},
-        {"id":"inference02","name":"Ollama · Inference","status":"RUNNING","gpu":{"id":"RTX 3090","count":1},"cost":0.32,"dataCenterId":"EU-CZ-1","runtime":{"uptime":1700},"ports":["11434/http"],"actions":["restart","stop","terminate"]},
-        {"id":"training03","name":"LoRA · Training","status":"EXITED","gpu":{"id":"A100 80 GB","count":1},"cost":1.39,"dataCenterId":"US-KS-2","actions":["start","terminate"]}
-    ])).unwrap();
+        {"id":"studio01","name":"ComfyUI · Studio","status":"RUNNING","gpu":{"id":"RTX 4090",
+            "count":1},"cost":0.59,"dataCenterId":"EU-RO-1","runtime":{"uptime":810},
+            "ports":["8188/http"],"actions":["restart","stop","terminate"]},
+        {"id":"inference02","name":"Ollama · Inference","status":"RUNNING","gpu":{"id":"RTX 3090",
+            "count":1},"cost":0.32,"dataCenterId":"EU-CZ-1","runtime":{"uptime":1700},
+            "ports":["11434/http"],"actions":["restart","stop","terminate"]},
+        {"id":"training03","name":"LoRA · Training","status":"EXITED","gpu":{"id":"A100 80 GB",
+            "count":1},"cost":1.39,"dataCenterId":"US-KS-2","actions":["start","terminate"]}
+    ]))
+    .unwrap();
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"},
+        {"id":"vol01","name":"Studio · Workflows","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"},
         {"id":"vol02","name":"LLM · Models","size":150,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD","dataCenter":"US-KS-2"}
-    ])).unwrap();
+        {"id":"vol03","name":"Training · Datasets","size":250,"type":"STANDARD",
+            "dataCenter":"US-KS-2"}
+    ]))
+    .unwrap();
     send(
         &mut app,
         [
@@ -102,13 +111,17 @@ fn render_profiles_readme() {
     app.design = Design::Aurora;
     app.phase = 1.9;
     let pods = serde_json::from_value(serde_json::json!([
-        {"id":"pod-studio-01","name":"llm-studio","status":"RUNNING","cost":0.0,"mounts":{"network":[{"volumeId":"vol-models-01","path":"/workspace"}]}},
-        {"id":"pod-coding-02","name":"llm-coding","status":"EXITED","cost":0.0,"mounts":{"network":[{"volumeId":"vol-coding-02","path":"/workspace"}]}}
+        {"id":"pod-studio-01","name":"llm-studio","status":"RUNNING","cost":0.0,
+            "mounts":{"network":[{"volumeId":"vol-models-01","path":"/workspace"}]}},
+        {"id":"pod-coding-02","name":"llm-coding","status":"EXITED","cost":0.0,
+            "mounts":{"network":[{"volumeId":"vol-coding-02","path":"/workspace"}]}}
     ]))
     .unwrap();
     let volumes = serde_json::from_value(serde_json::json!([
-        {"id":"vol-models-01","name":"llm-models","size":120,"type":"STANDARD","dataCenter":"EU-CZ-1"},
-        {"id":"vol-coding-02","name":"coding-models","size":80,"type":"STANDARD","dataCenter":"EU-RO-1"}
+        {"id":"vol-models-01","name":"llm-models","size":120,"type":"STANDARD",
+            "dataCenter":"EU-CZ-1"},
+        {"id":"vol-coding-02","name":"coding-models","size":80,"type":"STANDARD",
+            "dataCenter":"EU-RO-1"}
     ]))
     .unwrap();
     send(

@@ -27,8 +27,13 @@ pub(super) static LABELS: Labels = Labels {
     cancel: "Cancelar acción",
     retry: "Si no hay GPU, reintentar cada",
     auto_migrate: "Migrar automáticamente si no hay GPU disponible",
-    migration_hint: "Si falta capacidad, se migra automáticamente en el mismo centro reutilizando y conservando los volúmenes de red adjuntos; no se copian los datos del contenedor. Cambian ID e IP. El original queda detenido y puede seguir generando costes de almacenamiento.",
-    no_migration: "La migración automática requiere un pod detenido y desbloqueado, GPU y ubicación conocidas, volúmenes de red exclusivos y sin disco de volumen local. Los volúmenes externos no son compatibles.",
+    migration_hint: "Si falta capacidad, se migra automáticamente en el mismo centro reutilizando \
+        y conservando los volúmenes de red adjuntos; no se copian los datos del contenedor. \
+        Cambian ID e IP. El original queda detenido y puede seguir generando costes de \
+        almacenamiento.",
+    no_migration: "La migración automática requiere un pod detenido y desbloqueado, GPU y \
+        ubicación conocidas, volúmenes de red exclusivos y sin disco de volumen local. Los \
+        volúmenes externos no son compatibles.",
     migration_wait: "No hay GPU de sustitución en este centro",
     migration_price: "Migración detenida: precio superior al anterior",
     migrated: "Pod de sustitución creado",
@@ -38,7 +43,8 @@ pub(super) static LABELS: Labels = Labels {
     end_retry: "Cancelar reintentos",
     watching: "Inicio solicitado. Comprobando el estado automáticamente …",
     timed_out: "Inicio sin confirmar tras 5 minutos. Actualiza el estado.",
-    not_running: "El pod no está en ejecución. Runpod no indicó un error de inicio. Revisa los eventos del sistema.",
+    not_running: "El pod no está en ejecución. Runpod no indicó un error de inicio. Revisa los \
+        eventos del sistema.",
     system_events: "Eventos del sistema recientes",
     pending_starts: "Inicios de pods pendientes",
     seconds: "segundos",
@@ -113,7 +119,8 @@ pub(super) static LABELS: Labels = Labels {
     resized: "Volumen ampliado a {size} GB.",
     accounts: "Cuentas",
     welcome: "Conecta tu cuenta de Runpod",
-    intro: "Para consultar basta con acceso de lectura. Los cambios requieren permiso de escritura.",
+    intro: "Para consultar basta con acceso de lectura. Los cambios requieren permiso de \
+        escritura.",
     account_name: "Nombre de la cuenta",
     name_hint: "Opcional · se usará el correo",
     api_key: "Clave de API",
@@ -130,7 +137,8 @@ pub(super) static LABELS: Labels = Labels {
     connect: "Conectar",
     disconnect: "Desconectar",
     remove_local: "Eliminar localmente",
-    remove_prompt: "¿Eliminar la cuenta y su clave de este dispositivo? La clave seguirá siendo válida en Runpod.",
+    remove_prompt: "¿Eliminar la cuenta y su clave de este dispositivo? La clave seguirá siendo \
+        válida en Runpod.",
     demo: "Abrir demo",
     working: "Espera …",
     auth_error: "Clave rechazada. Comprueba la clave e inténtalo de nuevo.",
@@ -138,7 +146,8 @@ pub(super) static LABELS: Labels = Labels {
     limited: "Límite de solicitudes alcanzado. Inténtalo más tarde.",
     unreachable: "No se pudo acceder a la API de Runpod.",
     invalid_response: "Respuesta inesperada de Runpod.",
-    vault_unavailable: "Desbloquea el almacén del sistema o usa el modo de sesión. En Linux activa Secret Service.",
+    vault_unavailable: "Desbloquea el almacén del sistema o usa el modo de sesión. En Linux activa \
+        Secret Service.",
     key_missing: "Clave no encontrada. Vuelve a introducirla.",
     index_error: "Lista de cuentas no disponible. Revisa la carpeta de configuración.",
     browser_error: "Abre console.runpod.io/user/credentials en tu navegador.",
@@ -183,7 +192,8 @@ pub(super) static LABELS: Labels = Labels {
     official: "Oficial",
     use_image: "Solo imagen",
     use_template: "Usar plantilla",
-    image_help: "Orden por uso en los últimos 30 días. «Solo imagen» omite la configuración de inicio de la plantilla.",
+    image_help: "Orden por uso en los últimos 30 días. «Solo imagen» omite la configuración de \
+        inicio de la plantilla.",
     no_mount: "Sin volumen de red",
     enable_ssh: "Activar SSH con claves registradas (requiere imagen compatible)",
     size: "Tamaño (10–4096 GB, solo ampliar)",
@@ -192,7 +202,8 @@ pub(super) static LABELS: Labels = Labels {
     charges: "El inicio genera costes. El almacenamiento se cobra aparte.",
     storage_cost: "Se cobra el almacenamiento. Los volúmenes no se pueden reducir.",
     interrupt: "Se interrumpen los trabajos. Se pueden perder los datos del contenedor.",
-    destroy_pod: "Eliminar el pod y los discos locales para siempre. Los volúmenes de red se conservan.",
+    destroy_pod: "Eliminar el pod y los discos locales para siempre. Los volúmenes de red se \
+        conservan.",
     destroy_volume: "Eliminar todos los datos del volumen de red para siempre.",
     type_id: "Introduce el nombre para confirmar",
     accepted: "Solicitud aceptada",
@@ -202,7 +213,8 @@ pub(super) static LABELS: Labels = Labels {
     shell_error: "No se pudo abrir el terminal. Copia el comando SSH.",
     locked: "Bloqueado",
     ssh_identity: "Clave SSH",
-    ssh_hint: "Registra la clave pública correspondiente en Runpod. OpenSSH usa tu configuración predeterminada.",
+    ssh_hint: "Registra la clave pública correspondiente en Runpod. OpenSSH usa tu configuración \
+        predeterminada.",
     exit_code: "Código de salida",
     ssh_launch_error: "No se pudo iniciar OpenSSH",
     close_console: "Pulsa Enter para cerrar.",
@@ -213,7 +225,8 @@ pub(super) static LABELS: Labels = Labels {
     select_offer: "Elegir",
     s3_key: "Clave de API S3 de Runpod (separada de la clave de API)",
     save_key: "Guardar clave S3",
-    s3_help: "Crea una clave de API S3 en Credenciales de Runpod. Se guarda en el almacén del sistema. Ambos centros deben admitir la API S3.",
+    s3_help: "Crea una clave de API S3 en Credenciales de Runpod. Se guarda en el almacén del \
+        sistema. Ambos centros deben admitir la API S3.",
     relocation: "Migración",
     preparing: "Preparando sustitución",
     creating_volumes: "Creando volumen de destino",
@@ -221,7 +234,8 @@ pub(super) static LABELS: Labels = Labels {
     creating_pod: "Creando pod de sustitución",
     files: "Archivos",
     cancel_transfer: "Cancelar transferencia",
-    relocated: "Pod de sustitución {pod} creado. Volúmenes nuevos: {volumes}. Se conservan el pod y los volúmenes originales.",
+    relocated: "Pod de sustitución {pod} creado. Volúmenes nuevos: {volumes}. Se conservan el pod \
+        y los volúmenes originales.",
     relocation_failed: "Migración fallida: {reason}. Volúmenes nuevos conservados: {volumes}.",
     missing_s3: "Guarda una clave de API S3 de Runpod antes de copiar datos a otro centro.",
     s3_not_supported: "La API S3 no está disponible en este centro.",
@@ -229,7 +243,9 @@ pub(super) static LABELS: Labels = Labels {
     endpoint_error: "No se pudo abrir el extremo HTTPS en el navegador.",
     local_copy: "Experimental: copiar volumen local con solo CPU + rsync",
     local_empty: "Solo configuración: disco nuevo vacío, sin copiar archivos",
-    local_warn: "Ambos pods generan costes. La aplicación de origen inicia en CPU. Requiere root, permiso de Terminal, rsync, herramientas SSH y rrsync en la imagen. Detén antes las escrituras. Comprueba ambos pods tras errores.",
+    local_warn: "Ambos pods generan costes. La aplicación de origen inicia en CPU. Requiere root, \
+        permiso de Terminal, rsync, herramientas SSH y rrsync en la imagen. Detén antes las \
+        escrituras. Comprueba ambos pods tras errores.",
     empty_storage: "Sin almacenamiento persistente: solo configuración",
     unknown_storage: "Almacenamiento desconocido: solo configuración, sin copiar datos",
     global_storage: "Reutilizar volumen global",
@@ -242,7 +258,8 @@ pub(super) static LABELS: Labels = Labels {
     container_wait: "Esperando al contenedor",
     container_ready: "Contenedor en ejecución",
     container_fail: "El contenedor no pudo iniciarse",
-    cuda_mismatch: "La imagen requiere CUDA ≥ {required}, host: {host}. Elige una imagen o un host compatibles.",
+    cuda_mismatch: "La imagen requiere CUDA ≥ {required}, host: {host}. Elige una imagen o un host \
+        compatibles.",
     layer_download: "Descargando",
     layer_extract: "Extrayendo",
     layer_done: "Capas listas",
@@ -271,11 +288,14 @@ pub(super) static LABELS: Labels = Labels {
     profile_total_not_ready: "Aún no está listo",
     profile_repair_tunnel: "Reparar túnel",
     profile_tunnel_warning: "Solo reconecta el túnel SSH al pod existente.",
-    profile_volume_help: "Sin espacio libre. Abre Volúmenes para revisarlo o ampliarlo. Los modelos y datos se conservan.",
+    profile_volume_help: "Sin espacio libre. Abre Volúmenes para revisarlo o ampliarlo. Los \
+        modelos y datos se conservan.",
     profile_start_question: "¿Iniciar perfil?",
-    profile_start_warning: "Puede crear o iniciar un pod o volumen de pago. Un límite de costes configurado programa una parada del lado del servidor.",
+    profile_start_warning: "Puede crear o iniciar un pod o volumen de pago. Un límite de costes \
+        configurado programa una parada del lado del servidor.",
     profile_repair_question: "¿Reparar perfil?",
-    profile_repair_warning: "Reinicia la configuración y el servicio nativos. Los costes pueden continuar.",
+    profile_repair_warning: "Reinicia la configuración y el servicio nativos. Los costes pueden \
+        continuar.",
     profile_stop_question: "¿Eliminar el pod de este perfil?",
     profile_stop_warning: "Introduce el nombre del pod para eliminarlo. El volumen se conserva.",
     profile_guard: "Runpod: parada automática tras {hours} h al iniciar de nuevo.",
@@ -287,16 +307,19 @@ pub(super) static LABELS: Labels = Labels {
     plugin_invalid: "runpod-plugin.toml no válido o incompatible o faltan perfiles.",
     plugin_not_empty: "Elige una carpeta vacía o un espacio de trabajo compatible existente.",
     plugin_io: "No se puede leer o crear el espacio de trabajo.",
-    plugin_help: "Elige dónde guardar tus perfiles editables. Los perfiles existentes se conservan.",
+    plugin_help: "Elige dónde guardar tus perfiles editables. Los perfiles existentes se \
+        conservan.",
     plugin_found: "Plugins descubiertos",
     plugin_remove: "Dar de baja",
     plugin_saved: "Plugins instalados",
     profile_no_guard: "No hay parada automática configurada.",
     profile_switch: "Cambiar motor",
-    profile_source_changed: "La identidad o el volumen del perfil cambiaron. Es necesario actualizar.",
+    profile_source_changed: "La identidad o el volumen del perfil cambiaron. Es necesario \
+        actualizar.",
     profile_no_gpu: "No hay GPU disponible.",
     profile_service_failed: "El servicio nativo falló.",
-    profile_rename_warning: "Renombra conf/{old} a conf/{new} y actualiza .active-conf si es necesario.",
+    profile_rename_warning: "Renombra conf/{old} a conf/{new} y actualiza .active-conf si es \
+        necesario.",
     profile_new_name: "Nombre nuevo",
     profile_rename_error_root: "El perfil raíz no se puede renombrar.",
     profile_rename_invalid: "Nombre no válido.",
@@ -307,13 +330,15 @@ pub(super) static LABELS: Labels = Labels {
     profile_script_missing: "Configuración de perfil no válida o incompleta.",
     profile_launch_failed: "Falló la conexión o configuración de OpenSSH.",
     profile_action_failed: "El flujo nativo falló (código {code}).",
-    profile_cancelled: "Acción cancelada. Los recursos en la nube pueden seguir ejecutándose y generando costes.",
+    profile_cancelled: "Acción cancelada. Los recursos en la nube pueden seguir ejecutándose y \
+        generando costes.",
     profile_success: "Acción completada correctamente.",
     profile_stopping: "Cancelando acción…",
     profile_other_active: "Hay otro perfil activo en este volumen: {pod}",
     profile_inplace_switch: "Cambiar en el mismo pod",
     profile_inplace_question: "¿Cambiar el motor dentro del pod en ejecución?",
-    profile_inplace_warning: "Ambos perfiles están configurados para el cambio in-place. El pod existente se conserva; solo se reinicia el motor. No se necesita nueva capacidad de GPU.",
+    profile_inplace_warning: "Ambos perfiles están configurados para el cambio in-place. El pod \
+        existente se conserva; solo se reinicia el motor. No se necesita nueva capacidad de GPU.",
     profile_retry: "Reintentar si falta GPU",
     profile_retry_wait: "GPU no disponible · intento {attempt} · siguiente en {delay} s",
     profile_attempt: "Intento {attempt}",
@@ -328,34 +353,52 @@ pub(super) static LABELS: Labels = Labels {
     profile_stage_error: "Error",
     profile_elapsed: "En ejecución desde hace {seconds} s",
     migrate_pod: "Migrar pod",
-    migrate_stop_first: "Este pod sigue en ejecución o activo. Detenlo primero para mantener la fuente coherente. Cockpit nunca lo detiene ni lo elimina automáticamente.",
+    migrate_stop_first: "Este pod sigue en ejecución o activo. Detenlo primero para mantener la \
+        fuente coherente. Cockpit nunca lo detiene ni lo elimina automáticamente.",
     stop_first: "Detener pod primero…",
-    stop_unavailable: "Detener no está disponible para este pod ahora mismo. Espera a que se pueda detener e inténtalo de nuevo.",
-    direct_migration_unavailable: "La migración no está disponible para este pod. Debe estar detenido y desbloqueado, con GPU y nube conocidas, almacenamiento compatible y sin volúmenes externos.",
-    pod_migration_hint: "Las ofertas están ordenadas; la GPU/ubicación compatible disponible recomendada aparece primero. Elige un destino para confirmar su precio antes de migrar.",
+    stop_unavailable: "Detener no está disponible para este pod ahora mismo. Espera a que se pueda \
+        detener e inténtalo de nuevo.",
+    direct_migration_unavailable: "La migración no está disponible para este pod. Debe estar \
+        detenido y desbloqueado, con GPU y nube conocidas, almacenamiento compatible y sin \
+        volúmenes externos.",
+    pod_migration_hint: "Las ofertas están ordenadas; la GPU/ubicación compatible disponible \
+        recomendada aparece primero. Elige un destino para confirmar su precio antes de migrar.",
     recommended: "Recomendado",
     unavailable: "No disponible",
     migrate_volume: "Migrar volumen",
     confirm_migration: "Confirmar migración",
     confirm_volume_migration: "Confirmar migración de volumen",
-    migration_price_confirm: "Precio de destino: ${price}/h · Pod actual: ${old}/h. Confirma este precio para iniciar la migración.",
+    migration_price_confirm: "Precio de destino: ${price}/h · Pod actual: ${old}/h. Confirma este \
+        precio para iniciar la migración.",
     price_higher: "El destino seleccionado es más caro que el pod actual.",
-    relocation_keeps_source: "El pod de origen y sus volúmenes se conservan. Nada se detiene ni elimina automáticamente.",
+    relocation_keeps_source: "El pod de origen y sus volúmenes se conservan. Nada se detiene ni \
+        elimina automáticamente.",
     no_stock: "Sin stock",
     volume_location_required: "Los volúmenes de red requieren un centro de datos concreto.",
     incompatible_offer: "No es compatible con este pod (nube o número de GPU).",
-    volume_migration_hint: "Elige otro centro de datos compatible. Los datos se copian y verifican mediante S3; el volumen de origen y el de destino creado se conservan. Un volumen adjunto solo a pods detenidos puede migrarse sin pod ni GPU.",
-    volume_migration_keeps: "El volumen de origen se conserva. Se crea un volumen nuevo en el centro de destino y se verifica mediante S3. Si falla o se cancela, se conservan el origen y el volumen de destino creado.",
-    volume_attached_constraint: "El volumen está adjunto a un pod en ejecución o activo. Detén ese pod primero; la migración nunca detiene ni elimina pods automáticamente.",
-    volume_attachment_unknown: "No se pudo verificar si el pod está adjunto. Actualiza los recursos e inténtalo de nuevo.",
-    volume_source_unsupported: "La API S3 no está disponible en el centro de origen, así que este volumen no se puede copiar.",
-    volume_size_unsupported: "El tamaño del volumen está fuera del rango compatible con la migración.",
+    volume_migration_hint: "Elige otro centro de datos compatible. Los datos se copian y verifican \
+        mediante S3; el volumen de origen y el de destino creado se conservan. Un volumen adjunto \
+        solo a pods detenidos puede migrarse sin pod ni GPU.",
+    volume_migration_keeps: "El volumen de origen se conserva. Se crea un volumen nuevo en el \
+        centro de destino y se verifica mediante S3. Si falla o se cancela, se conservan el origen \
+        y el volumen de destino creado.",
+    volume_attached_constraint: "El volumen está adjunto a un pod en ejecución o activo. Detén ese \
+        pod primero; la migración nunca detiene ni elimina pods automáticamente.",
+    volume_attachment_unknown: "No se pudo verificar si el pod está adjunto. Actualiza los \
+        recursos e inténtalo de nuevo.",
+    volume_source_unsupported: "La API S3 no está disponible en el centro de origen, así que este \
+        volumen no se puede copiar.",
+    volume_size_unsupported: "El tamaño del volumen está fuera del rango compatible con la \
+        migración.",
     volume_same_location: "Centro de origen · elige otro centro de datos.",
     tier_unavailable: "Clase de almacenamiento no disponible en este centro de datos.",
     revalidating: "Volviendo a comprobar los recursos…",
-    volume_migrated: "Volumen {source} migrado a {target}. Se conservan el volumen de origen y el de destino.",
-    volume_migration_cancelled: "Migración de volumen cancelada. Origen conservado; destino conservado: {target}.",
-    volume_migration_failed: "Migración de volumen fallida: {reason}. Origen conservado; destino conservado: {target}.",
+    volume_migrated: "Volumen {source} migrado a {target}. Se conservan el volumen de origen y el \
+        de destino.",
+    volume_migration_cancelled: "Migración de volumen cancelada. Origen conservado; destino \
+        conservado: {target}.",
+    volume_migration_failed: "Migración de volumen fallida: {reason}. Origen conservado; destino \
+        conservado: {target}.",
     new_volume: "Volumen nuevo",
     s3_config_error: "La transferencia S3 no está configurada.",
     s3_auth_error: "Se rechazaron las credenciales S3.",

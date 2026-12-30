@@ -806,7 +806,8 @@ mod tests {
 
     fn manifest(kind: Kind) -> String {
         format!(
-            "protocol = 1\nid = \"{}\"\nname = \"{}\"\nexecutable = \"bin/{}\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"{}\"\nname = \"{}\"\nexecutable = \"bin/{}\"\ncapabilities = \
+                [\"profiles.list\"]\n",
             kind.id(),
             kind.name(),
             kind.id()
@@ -821,7 +822,8 @@ mod tests {
         );
         write(
             &root.join("conf/demo/config.env"),
-            "VLLM_PORT=8000\nPOD_NAME=demo-pod\nVOLUME_NAME=demo-volume\nDATA_CENTER_ID=EU-RO-1\nVLLM_MODELS_MANIFEST=\"weights list.txt\"\n",
+            "VLLM_PORT=8000\nPOD_NAME=demo-pod\nVOLUME_NAME=demo-volume\nDATA_CENTER_ID=EU-RO-1\n\
+                VLLM_MODELS_MANIFEST=\"weights list.txt\"\n",
         );
         write(&root.join("conf/demo/weights list.txt"), "model-a.gguf\n");
         write(
@@ -1047,7 +1049,8 @@ mod tests {
         let source = temp.path().join("custom");
         write(
             &source.join(MANIFEST),
-            "protocol = 1\nid = \"studio.comfy\"\nname = \"Studio\"\nfamily = \"comfyui\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"studio.comfy\"\nname = \"Studio\"\nfamily = \"comfyui\"\n\
+                capabilities = [\"profiles.list\"]\n",
         );
         write(
             &source.join("conf/studio/config.env"),
@@ -1068,7 +1071,8 @@ mod tests {
         let family_mismatch = temp.path().join("mismatch");
         write(
             &family_mismatch.join(MANIFEST),
-            "protocol = 1\nid = \"studio.other\"\nfamily = \"llm\"\ncapabilities = [\"profiles.list\"]\n",
+            "protocol = 1\nid = \"studio.other\"\nfamily = \"llm\"\ncapabilities = \
+                [\"profiles.list\"]\n",
         );
         write(
             &family_mismatch.join("conf/studio/config.env"),

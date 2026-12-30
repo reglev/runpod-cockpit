@@ -215,7 +215,11 @@ fn live_retry_is_visible_cancellable_and_does_not_recreate_a_pod() {
     let mut app = verified_app();
     app.change_language(Language::English);
     let labels = app.language.labels();
-    let pods=serde_json::from_str(r#"[{"id":"pod1","name":"work","status":"EXITED","actions":["start","terminate"],"cost":0.4,"gpu":{"id":"gpu","count":1}}]"#).unwrap();
+    let pods = serde_json::from_str(
+        r#"[{"id":"pod1","name":"work","status":"EXITED",
+        "actions":["start","terminate"],"cost":0.4,"gpu":{"id":"gpu","count":1}}]"#,
+    )
+    .unwrap();
     send(
         &mut app,
         [
@@ -506,7 +510,10 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     );
     click(&mut app, labels.browse_images);
     let templates: Vec<Template> = serde_json::from_str(
-        r#"[{"id":"ollama-cuda","name":"Ollama CUDA","image":"ollama/ollama:latest","disk":40,"official":false,"verified":true,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":100}}]"#,
+        r#"[{"id":"ollama-cuda","name":"Ollama CUDA","image":"ollama/ollama:latest","disk":40,
+            "official":false,"verified":true,"category":"NVIDIA","serverless":false,
+            "gpuCompatibility":{"incompatibleGpuTypeIds":[]},
+            "stats":{"deployersLast30Days":100}}]"#,
     )
     .unwrap();
     send(
@@ -543,8 +550,10 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     click(&mut app, labels.create_now);
     assert!(app.live.busy);
     let pod: Pod = serde_json::from_value(serde_json::json!({
-        "id":"pod-ollama","name":"ollama","cost":0.26,"gpu":{"id":"NVIDIA GeForce RTX 3070","count":1},
-        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start","terminate"]
+        "id":"pod-ollama","name":"ollama","cost":0.26,"gpu":{"id":"NVIDIA GeForce RTX 3070",
+            "count":1},
+        "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start",
+            "terminate"]
     }))
     .unwrap();
     send(
@@ -583,11 +592,22 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
         ))))],
     );
     click(&mut app, labels.browse_images);
-    let templates:Vec<Template>=serde_json::from_str(r#"[
-        {"id":"base","name":"Base","image":"example/base:v1","disk":20,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":32}},
-        {"id":"big","name":"Huge","image":"example/studio:cu128","disk":90,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":80,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":30}},
-        {"id":"small","name":"Studio","image":"example/studio:cu128","disk":50,"official":true,"verified":false,"category":"NVIDIA","serverless":false,"gpuCompatibility":{"minVramInGb":24,"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":10}}
-    ]"#).unwrap();
+    let templates: Vec<Template> = serde_json::from_str(
+        r#"[
+        {"id":"base","name":"Base","image":"example/base:v1","disk":20,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"incompatibleGpuTypeIds":[]},"stats":{"deployersLast30Days":32}},
+        {"id":"big","name":"Huge","image":"example/studio:cu128","disk":90,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"minVramInGb":80,"incompatibleGpuTypeIds":[]},
+        "stats":{"deployersLast30Days":30}},
+        {"id":"small","name":"Studio","image":"example/studio:cu128","disk":50,"official":true,
+        "verified":false,"category":"NVIDIA","serverless":false,
+        "gpuCompatibility":{"minVramInGb":24,"incompatibleGpuTypeIds":[]},
+        "stats":{"deployersLast30Days":10}}
+    ]"#,
+    )
+    .unwrap();
     let search = || Msg::Live(Live::Images(ImageEvent::Search("STUDIO cu128".into())));
     send(
         &mut app,

@@ -271,7 +271,11 @@ mod tests {
     fn deletion_confirmation_accepts_the_visible_name_not_the_id() {
         let snapshot = Snapshot {
             pods: Ok(vec![]),
-            volumes: Ok(serde_json::from_str(r#"[{"id":"vol_123","name":"models","type":"STANDARD","size":10,"dataCenter":"EU-CZ-1"}]"#).unwrap()),
+            volumes: Ok(serde_json::from_str(
+                r#"[{"id":"vol_123","name":"models","type":"STANDARD",
+                "size":10,"dataCenter":"EU-CZ-1"}]"#,
+            )
+            .unwrap()),
             balance: Ok(0.),
         };
         let mut form =

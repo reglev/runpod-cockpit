@@ -43,7 +43,8 @@ fn synthetic_logs() -> VecDeque<String> {
     (0..500)
         .map(|index| {
             format!(
-                "[{index:04}] synthetic profile output: downloading model shard {} of 500; no script was executed",
+                "[{index:04}] synthetic profile output: downloading model shard {} of 500; no \
+                    script was executed",
                 index % 37
             )
         })

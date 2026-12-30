@@ -27,8 +27,12 @@ pub(super) static LABELS: Labels = Labels {
     cancel: "Aktion abbrechen",
     retry: "Bei GPU-Engpass erneut starten alle",
     auto_migrate: "Bei GPU-Engpass automatisch migrieren",
-    migration_hint: "Bei Ablehnung wird automatisch am selben Standort migriert; angehängte Network Volumes werden wiederverwendet und erhalten, Containerdaten nicht kopiert. Neue ID und IP. Der alte Pod bleibt gestoppt. Es können weiter Speicherkosten anfallen.",
-    no_migration: "Automatische Migration erfordert einen gestoppten, entsperrten Pod, bekannte GPU und Standort, exklusive Network Volumes und keine lokale Volume-Disk. Externe Volumes werden nicht unterstützt.",
+    migration_hint: "Bei Ablehnung wird automatisch am selben Standort migriert; angehängte \
+        Network Volumes werden wiederverwendet und erhalten, Containerdaten nicht kopiert. Neue ID \
+        und IP. Der alte Pod bleibt gestoppt. Es können weiter Speicherkosten anfallen.",
+    no_migration: "Automatische Migration erfordert einen gestoppten, entsperrten Pod, bekannte \
+        GPU und Standort, exklusive Network Volumes und keine lokale Volume-Disk. Externe Volumes \
+        werden nicht unterstützt.",
     migration_wait: "Keine passende Ersatz-GPU am Standort",
     migration_price: "Migration gestoppt: Listenpreis über bisherigem Preis",
     migrated: "Ersatz-Pod angelegt, neuer Pod",
@@ -38,7 +42,8 @@ pub(super) static LABELS: Labels = Labels {
     end_retry: "Wiederholung abbrechen",
     watching: "Start angefordert. Status wird automatisch geprüft …",
     timed_out: "Start nach 5 Minuten noch nicht bestätigt. Bitte Status aktualisieren.",
-    not_running: "Pod läuft nach dem Startversuch nicht. Runpod hat keinen Startfehler gemeldet. Bitte Systemereignisse prüfen.",
+    not_running: "Pod läuft nach dem Startversuch nicht. Runpod hat keinen Startfehler gemeldet. \
+        Bitte Systemereignisse prüfen.",
     system_events: "Letzte Systemereignisse",
     pending_starts: "Ausstehende Pod-Starts",
     seconds: "Sekunden",
@@ -138,7 +143,8 @@ pub(super) static LABELS: Labels = Labels {
     limited: "Anfragelimit erreicht. Bitte später erneut versuchen.",
     unreachable: "Runpod-API nicht erreichbar.",
     invalid_response: "Unerwartete Runpod-Antwort.",
-    vault_unavailable: "Schlüsselspeicher entsperren oder Sitzungsmodus nutzen. Unter Linux Secret Service aktivieren.",
+    vault_unavailable: "Schlüsselspeicher entsperren oder Sitzungsmodus nutzen. Unter Linux Secret \
+        Service aktivieren.",
     key_missing: "Key nicht gefunden. Bitte erneut eingeben.",
     index_error: "Kontenliste nicht verfügbar. Bitte Konfigurationsordner prüfen.",
     browser_error: "Öffne console.runpod.io/user/credentials im Browser.",
@@ -183,7 +189,8 @@ pub(super) static LABELS: Labels = Labels {
     official: "Offiziell",
     use_image: "Nur Image",
     use_template: "Vorlage nutzen",
-    image_help: "Nach Nutzung der letzten 30 Tage sortiert. „Nur Image“ übernimmt keine Startoptionen der Vorlage.",
+    image_help: "Nach Nutzung der letzten 30 Tage sortiert. „Nur Image“ übernimmt keine \
+        Startoptionen der Vorlage.",
     no_mount: "Kein Network Volume",
     enable_ssh: "SSH mit registrierten Keys aktivieren (kompatibles Image nötig)",
     size: "Größe (10–4096 GB, nur vergrößerbar)",
@@ -191,7 +198,8 @@ pub(super) static LABELS: Labels = Labels {
     monthly: "Geschätzte Monatskosten",
     charges: "Beim Start entstehen Kosten. Speicher wird separat berechnet.",
     storage_cost: "Speicher ist kostenpflichtig. Volumes lassen sich nicht verkleinern.",
-    interrupt: "Laufende Jobs werden unterbrochen. Ungesicherte Containerdaten können verloren gehen.",
+    interrupt: "Laufende Jobs werden unterbrochen. Ungesicherte Containerdaten können verloren \
+        gehen.",
     destroy_pod: "Pod und lokale Datenträger endgültig löschen. Network Volumes bleiben erhalten.",
     destroy_volume: "Alle Daten auf diesem Network Volume endgültig löschen.",
     type_id: "Zum Bestätigen den Namen eingeben",
@@ -202,7 +210,8 @@ pub(super) static LABELS: Labels = Labels {
     shell_error: "Terminal konnte nicht gestartet werden. Bitte SSH-Befehl kopieren.",
     locked: "Gesperrt",
     ssh_identity: "SSH-Schlüssel",
-    ssh_hint: "Der öffentliche Schlüssel muss bei Runpod registriert sein. OpenSSH nutzt deine Standardkonfiguration.",
+    ssh_hint: "Der öffentliche Schlüssel muss bei Runpod registriert sein. OpenSSH nutzt deine \
+        Standardkonfiguration.",
     exit_code: "Exit-Code",
     ssh_launch_error: "OpenSSH konnte nicht gestartet werden",
     close_console: "Zum Schließen Enter drücken.",
@@ -213,7 +222,8 @@ pub(super) static LABELS: Labels = Labels {
     select_offer: "Auswählen",
     s3_key: "Runpod S3-API-Key (separat vom Runpod-API-Key)",
     save_key: "S3-Key speichern",
-    s3_help: "S3-API-Key unter Runpod Credentials erstellen. Er wird im Systemspeicher abgelegt. Beide Rechenzentren müssen die S3-API unterstützen.",
+    s3_help: "S3-API-Key unter Runpod Credentials erstellen. Er wird im Systemspeicher abgelegt. \
+        Beide Rechenzentren müssen die S3-API unterstützen.",
     relocation: "Migration",
     preparing: "Ersatz-Pod wird vorbereitet",
     creating_volumes: "Ziel-Volume wird erstellt",
@@ -221,15 +231,19 @@ pub(super) static LABELS: Labels = Labels {
     creating_pod: "Ersatz-Pod wird erstellt",
     files: "Dateien",
     cancel_transfer: "Übertragung abbrechen",
-    relocated: "Ersatz-Pod {pod} angelegt. Neue Volumes: {volumes}. Ursprünglicher Pod und alte Volumes bleiben erhalten.",
+    relocated: "Ersatz-Pod {pod} angelegt. Neue Volumes: {volumes}. Ursprünglicher Pod und alte \
+        Volumes bleiben erhalten.",
     relocation_failed: "Migration fehlgeschlagen: {reason}. Erhaltene neue Volumes: {volumes}.",
-    missing_s3: "Vor der Datenkopie in ein anderes Rechenzentrum einen Runpod S3-API-Key speichern.",
+    missing_s3: "Vor der Datenkopie in ein anderes Rechenzentrum einen Runpod S3-API-Key \
+        speichern.",
     s3_not_supported: "S3-API ist in diesem Rechenzentrum nicht verfügbar.",
     connecting_account: "Verbinde mit gespeichertem Konto …",
     endpoint_error: "HTTPS-Endpunkt konnte nicht im Browser geöffnet werden.",
     local_copy: "Experimentell: lokales Volume per CPU-only + rsync kopieren",
     local_empty: "Nur Konfiguration: neuer leerer Datenträger, keine Dateien kopiert",
-    local_warn: "Beide Pods verursachen Kosten. Quellanwendung startet auf CPU. Erfordert Root, Terminal-Berechtigung, rsync, SSH-Werkzeuge und rrsync im Image. Zuerst Schreibzugriffe stoppen. Nach Fehlern beide Pods prüfen.",
+    local_warn: "Beide Pods verursachen Kosten. Quellanwendung startet auf CPU. Erfordert Root, \
+        Terminal-Berechtigung, rsync, SSH-Werkzeuge und rrsync im Image. Zuerst Schreibzugriffe \
+        stoppen. Nach Fehlern beide Pods prüfen.",
     empty_storage: "Kein persistenter Speicher: nur Konfiguration",
     unknown_storage: "Speicher unbekannt: nur Konfiguration, keine Daten kopiert",
     global_storage: "Globales Volume wiederverwenden",
@@ -242,7 +256,8 @@ pub(super) static LABELS: Labels = Labels {
     container_wait: "Warten auf Container",
     container_ready: "Container läuft",
     container_fail: "Container konnte nicht starten",
-    cuda_mismatch: "Image erfordert CUDA ≥ {required}, Host: {host}. Wähle ein kompatibles Image oder einen Host.",
+    cuda_mismatch: "Image erfordert CUDA ≥ {required}, Host: {host}. Wähle ein kompatibles Image \
+        oder einen Host.",
     layer_download: "Wird heruntergeladen",
     layer_extract: "Wird entpackt",
     layer_done: "Ebenen bereit",
@@ -271,11 +286,14 @@ pub(super) static LABELS: Labels = Labels {
     profile_total_not_ready: "Noch nicht bereit",
     profile_repair_tunnel: "Tunnel reparieren",
     profile_tunnel_warning: "Verbindet nur den SSH-Tunnel zum vorhandenen Pod neu.",
-    profile_volume_help: "Kein freier Speicher. Unter Volumes prüfen oder erweitern. Modelle und Daten bleiben erhalten.",
+    profile_volume_help: "Kein freier Speicher. Unter Volumes prüfen oder erweitern. Modelle und \
+        Daten bleiben erhalten.",
     profile_start_question: "Profil starten?",
-    profile_start_warning: "Kann einen kostenpflichtigen Pod oder ein Volume erstellen oder starten. Ein konfigurierter Kostenschutz plant einen serverseitigen Stopp.",
+    profile_start_warning: "Kann einen kostenpflichtigen Pod oder ein Volume erstellen oder \
+        starten. Ein konfigurierter Kostenschutz plant einen serverseitigen Stopp.",
     profile_repair_question: "Profil reparieren?",
-    profile_repair_warning: "Startet die native Einrichtung und den Dienst neu. Kosten können weiterlaufen.",
+    profile_repair_warning: "Startet die native Einrichtung und den Dienst neu. Kosten können \
+        weiterlaufen.",
     profile_stop_question: "Pod für dieses Profil entfernen?",
     profile_stop_warning: "Pod-Namen eingeben, um ihn zu entfernen. Das Volume bleibt erhalten.",
     profile_guard: "Runpod: automatischer Stopp nach {hours} h bei neuem Start.",
@@ -287,7 +305,8 @@ pub(super) static LABELS: Labels = Labels {
     plugin_invalid: "Ungültige oder inkompatible runpod-plugin.toml oder fehlende Profile.",
     plugin_not_empty: "Leeren Ordner oder vorhandenen kompatiblen Arbeitsbereich wählen.",
     plugin_io: "Arbeitsbereich kann nicht gelesen oder erstellt werden.",
-    plugin_help: "Speicherort für bearbeitbare Profile wählen. Vorhandene Profile bleiben erhalten.",
+    plugin_help: "Speicherort für bearbeitbare Profile wählen. Vorhandene Profile bleiben \
+        erhalten.",
     plugin_found: "Gefundene Plugins",
     plugin_remove: "Deregistrieren",
     plugin_saved: "Installierte Plugins",
@@ -296,7 +315,8 @@ pub(super) static LABELS: Labels = Labels {
     profile_source_changed: "Profilidentität oder Volume geändert. Aktualisierung erforderlich.",
     profile_no_gpu: "Keine GPU verfügbar.",
     profile_service_failed: "Nativer Dienst fehlgeschlagen.",
-    profile_rename_warning: "Benennt conf/{old} in conf/{new} um und aktualisiert bei Bedarf .active-conf.",
+    profile_rename_warning: "Benennt conf/{old} in conf/{new} um und aktualisiert bei Bedarf \
+        .active-conf.",
     profile_new_name: "Neuer Name",
     profile_rename_error_root: "Das Root-Profil kann nicht umbenannt werden.",
     profile_rename_invalid: "Ungültiger Name.",
@@ -307,13 +327,16 @@ pub(super) static LABELS: Labels = Labels {
     profile_script_missing: "Ungültige oder unvollständige Profilkonfiguration.",
     profile_launch_failed: "OpenSSH-Verbindung oder -Einrichtung fehlgeschlagen.",
     profile_action_failed: "Nativer Workflow fehlgeschlagen (Code {code}).",
-    profile_cancelled: "Aktion abgebrochen. Cloud-Ressourcen können weiterlaufen und Kosten verursachen.",
+    profile_cancelled: "Aktion abgebrochen. Cloud-Ressourcen können weiterlaufen und Kosten \
+        verursachen.",
     profile_success: "Aktion erfolgreich abgeschlossen.",
     profile_stopping: "Aktion wird abgebrochen …",
     profile_other_active: "Ein anderes Profil ist auf diesem Volume aktiv: {pod}",
     profile_inplace_switch: "Im selben Pod wechseln",
     profile_inplace_question: "Engine im laufenden Pod wechseln?",
-    profile_inplace_warning: "Beide Profile sind für den In-place-Wechsel konfiguriert. Der vorhandene Pod bleibt erhalten; nur die Engine wird neu gestartet. Kein neuer GPU-Stock nötig.",
+    profile_inplace_warning: "Beide Profile sind für den In-place-Wechsel konfiguriert. Der \
+        vorhandene Pod bleibt erhalten; nur die Engine wird neu gestartet. Kein neuer GPU-Stock \
+        nötig.",
     profile_retry: "Bei GPU-Engpass erneut versuchen",
     profile_retry_wait: "GPU nicht verfügbar · Versuch {attempt} · nächster in {delay} s",
     profile_attempt: "Versuch {attempt}",
@@ -328,34 +351,52 @@ pub(super) static LABELS: Labels = Labels {
     profile_stage_error: "Fehler",
     profile_elapsed: "Läuft seit {seconds} s",
     migrate_pod: "Pod migrieren",
-    migrate_stop_first: "Dieser Pod läuft oder ist noch aktiv. Bitte zuerst stoppen, damit die Quelle konsistent bleibt. Das Cockpit stoppt oder löscht ihn nie automatisch.",
+    migrate_stop_first: "Dieser Pod läuft oder ist noch aktiv. Bitte zuerst stoppen, damit die \
+        Quelle konsistent bleibt. Das Cockpit stoppt oder löscht ihn nie automatisch.",
     stop_first: "Pod zuerst stoppen…",
-    stop_unavailable: "Stoppen ist für diesen Pod gerade nicht verfügbar. Warte, bis er gestoppt werden kann, und versuche es erneut.",
-    direct_migration_unavailable: "Migration ist für diesen Pod nicht verfügbar. Er muss gestoppt und entsperrt sein, GPU und Cloud müssen bekannt sein, der Speicher muss unterstützt werden und es dürfen keine externen Volumes eingebunden sein.",
-    pod_migration_hint: "Angebote sind sortiert; die empfohlene verfügbare kompatible GPU bzw. der Standort steht oben. Wähle ein Ziel, um vor der Migration den Preis zu bestätigen.",
+    stop_unavailable: "Stoppen ist für diesen Pod gerade nicht verfügbar. Warte, bis er gestoppt \
+        werden kann, und versuche es erneut.",
+    direct_migration_unavailable: "Migration ist für diesen Pod nicht verfügbar. Er muss gestoppt \
+        und entsperrt sein, GPU und Cloud müssen bekannt sein, der Speicher muss unterstützt \
+        werden und es dürfen keine externen Volumes eingebunden sein.",
+    pod_migration_hint: "Angebote sind sortiert; die empfohlene verfügbare kompatible GPU bzw. der \
+        Standort steht oben. Wähle ein Ziel, um vor der Migration den Preis zu bestätigen.",
     recommended: "Empfohlen",
     unavailable: "Nicht verfügbar",
     migrate_volume: "Volume migrieren",
     confirm_migration: "Migration bestätigen",
     confirm_volume_migration: "Volume-Migration bestätigen",
-    migration_price_confirm: "Zielpreis: ${price}/h · Aktueller Pod: ${old}/h. Bestätige diesen Preis, um die Migration zu starten.",
+    migration_price_confirm: "Zielpreis: ${price}/h · Aktueller Pod: ${old}/h. Bestätige diesen \
+        Preis, um die Migration zu starten.",
     price_higher: "Das gewählte Ziel ist teurer als der aktuelle Pod.",
-    relocation_keeps_source: "Quell-Pod und seine Volumes bleiben erhalten. Es wird nichts automatisch gestoppt oder gelöscht.",
+    relocation_keeps_source: "Quell-Pod und seine Volumes bleiben erhalten. Es wird nichts \
+        automatisch gestoppt oder gelöscht.",
     no_stock: "Kein Bestand",
     volume_location_required: "Network Volumes benötigen ein bestimmtes Rechenzentrum.",
     incompatible_offer: "Nicht mit diesem Pod kompatibel (Cloud oder GPU-Anzahl).",
-    volume_migration_hint: "Wähle ein anderes unterstütztes Rechenzentrum. Die Daten werden per S3 kopiert und geprüft; Quell-Volume und ein angelegtes Ziel-Volume bleiben erhalten. Ein Volume, das nur an gestoppten Pods hängt, kann ohne Pod oder GPU migriert werden.",
-    volume_migration_keeps: "Das Quell-Volume bleibt erhalten. Im Ziel-Rechenzentrum wird ein neues Volume angelegt und per S3 geprüft. Bei Fehler oder Abbruch bleiben Quell-Volume und ein angelegtes Ziel-Volume erhalten.",
-    volume_attached_constraint: "Volume ist an einen laufenden oder aktiven Pod angehängt. Bitte diesen Pod zuerst stoppen; die Migration stoppt oder löscht Pods nie automatisch.",
-    volume_attachment_unknown: "Die Pod-Zuordnung konnte nicht geprüft werden. Aktualisiere die Ressourcen und versuche es erneut.",
-    volume_source_unsupported: "Die S3-API ist im Quell-Rechenzentrum nicht verfügbar, daher kann dieses Volume nicht kopiert werden.",
-    volume_size_unsupported: "Die Volume-Größe liegt außerhalb des unterstützten Bereichs für die Migration.",
+    volume_migration_hint: "Wähle ein anderes unterstütztes Rechenzentrum. Die Daten werden per S3 \
+        kopiert und geprüft; Quell-Volume und ein angelegtes Ziel-Volume bleiben erhalten. Ein \
+        Volume, das nur an gestoppten Pods hängt, kann ohne Pod oder GPU migriert werden.",
+    volume_migration_keeps: "Das Quell-Volume bleibt erhalten. Im Ziel-Rechenzentrum wird ein \
+        neues Volume angelegt und per S3 geprüft. Bei Fehler oder Abbruch bleiben Quell-Volume und \
+        ein angelegtes Ziel-Volume erhalten.",
+    volume_attached_constraint: "Volume ist an einen laufenden oder aktiven Pod angehängt. Bitte \
+        diesen Pod zuerst stoppen; die Migration stoppt oder löscht Pods nie automatisch.",
+    volume_attachment_unknown: "Die Pod-Zuordnung konnte nicht geprüft werden. Aktualisiere die \
+        Ressourcen und versuche es erneut.",
+    volume_source_unsupported: "Die S3-API ist im Quell-Rechenzentrum nicht verfügbar, daher kann \
+        dieses Volume nicht kopiert werden.",
+    volume_size_unsupported: "Die Volume-Größe liegt außerhalb des unterstützten Bereichs für die \
+        Migration.",
     volume_same_location: "Quell-Rechenzentrum · bitte ein anderes Rechenzentrum wählen.",
     tier_unavailable: "Speicherklasse in diesem Rechenzentrum nicht verfügbar.",
     revalidating: "Ressourcen werden erneut geprüft…",
-    volume_migrated: "Volume {source} nach {target} migriert. Quell- und Ziel-Volume bleiben erhalten.",
-    volume_migration_cancelled: "Volume-Migration abgebrochen. Quelle erhalten; Ziel erhalten: {target}.",
-    volume_migration_failed: "Volume-Migration fehlgeschlagen: {reason}. Quelle erhalten; Ziel erhalten: {target}.",
+    volume_migrated: "Volume {source} nach {target} migriert. Quell- und Ziel-Volume bleiben \
+        erhalten.",
+    volume_migration_cancelled: "Volume-Migration abgebrochen. Quelle erhalten; Ziel erhalten: \
+        {target}.",
+    volume_migration_failed: "Volume-Migration fehlgeschlagen: {reason}. Quelle erhalten; Ziel \
+        erhalten: {target}.",
     new_volume: "Neues Volume",
     s3_config_error: "S3-Übertragung ist nicht konfiguriert.",
     s3_auth_error: "S3-Zugangsdaten wurden abgelehnt.",
