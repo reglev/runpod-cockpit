@@ -6,7 +6,7 @@ use crate::view::{
 use crate::{
     App, Msg,
     design::{GOLD, GREEN, MUTED, RED},
-    live::{Draft, Edit, Event, Form, ImageEvent},
+    live::{Draft, Edit, EditorEvent, Event, Form, ImageEvent, S3Event},
 };
 use iced::{
     Alignment::Center,
@@ -16,7 +16,7 @@ use iced::{
 use runpod_cockpit::runpod::{Snapshot, operations::Action};
 
 fn edit(change: Edit) -> Msg {
-    Msg::Live(Event::Edit(change))
+    Msg::Live(Event::Editor(EditorEvent::Edit(change)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,7 +172,7 @@ impl App {
             return row![
                 text("1 / 2").color(MUTED),
                 text(hint).size(14).color(GOLD).width(Fill),
-                btn(title, Some(Msg::Live(Event::Review)))
+                btn(title, Some(Msg::Live(Event::Editor(EditorEvent::Review))))
                     .style(primary)
                     .padding([11, 20])
             ]
@@ -200,16 +200,18 @@ impl App {
             if needs_s3 {
                 None
             } else {
-                form.confirmed().map(|_| Msg::Live(Event::Confirm))
+                form.confirmed()
+                    .map(|_| Msg::Live(Event::Editor(EditorEvent::Confirm)))
             },
         )
         .style(if deletion { danger } else { primary })
         .padding([11, 20]);
         let mut actions = row![].align_y(Center).spacing(12);
         if form.editable() {
-            actions = actions
-                .push(text("2 / 2").color(MUTED))
-                .push(btn(labels.back, Some(Msg::Live(Event::Back))));
+            actions = actions.push(text("2 / 2").color(MUTED)).push(btn(
+                labels.back,
+                Some(Msg::Live(Event::Editor(EditorEvent::Back))),
+            ));
         }
         actions.push(gap()).push(submit).into()
     }
@@ -288,7 +290,9 @@ impl App {
                             .spacing(4),
                             btn(
                                 labels.select_offer,
-                                (!blocked).then_some(Msg::Live(Event::PickOffer(index)))
+                                (!blocked).then_some(Msg::Live(Event::Editor(
+                                    EditorEvent::PickOffer(index)
+                                )))
                             )
                             .style(primary)
                         ]
@@ -308,7 +312,10 @@ impl App {
                 row![
                     text(labels.other_gpu).size(21),
                     gap(),
-                    btn(labels.back, Some(Msg::Live(Event::ClosePicker)))
+                    btn(
+                        labels.back,
+                        Some(Msg::Live(Event::Editor(EditorEvent::ClosePicker)))
+                    )
                 ]
                 .align_y(Center)
                 .spacing(10),
@@ -556,8 +563,11 @@ impl App {
                         }
                         if plan.is_some() {
                             body = body.push(
-                                row![btn(labels.other_gpu, Some(Msg::Live(Event::Alternatives)))]
-                                    .align_y(Center),
+                                row![btn(
+                                    labels.other_gpu,
+                                    Some(Msg::Live(Event::Editor(EditorEvent::Alternatives)))
+                                )]
+                                .align_y(Center),
                             );
                         }
                         if let (Some(plan), Some(offer)) = (&plan, &form.replacement) {
@@ -603,8 +613,11 @@ impl App {
                                     .color(self.design.colors().accent),
                                 )
                                 .push(
-                                    row![btn(labels.back, Some(Msg::Live(Event::ClearOffer)))]
-                                        .align_y(Center),
+                                    row![btn(
+                                        labels.back,
+                                        Some(Msg::Live(Event::Editor(EditorEvent::ClearOffer)))
+                                    )]
+                                    .align_y(Center),
                                 );
                             if cross {
                                 if self.live.transfers.s3_unavailable {
@@ -618,11 +631,13 @@ impl App {
                                                 text_input("", &self.live.transfers.s3_input)
                                                     .secure(true)
                                                     .padding(9)
-                                                    .on_input(|v| Msg::Live(Event::S3Input(v)))
+                                                    .on_input(|v| Msg::Live(Event::S3(
+                                                        S3Event::Input(v)
+                                                    )))
                                                     .width(Fill),
                                                 btn(
                                                     labels.save_key,
-                                                    Some(Msg::Live(Event::SaveS3))
+                                                    Some(Msg::Live(Event::S3(S3Event::Save)))
                                                 )
                                             ]
                                             .spacing(8)

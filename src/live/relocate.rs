@@ -4,7 +4,7 @@
 use crate::{
     App, Msg,
     domain::{AccountId, PodId, PodStatus, VolumeId},
-    live::Event,
+    live::{Event, PodMigrationEvent, VolumeMigrationEvent},
 };
 use iced::Task;
 use runpod_cockpit::{
@@ -516,7 +516,7 @@ impl App {
                         },
                     };
                 }
-                Event::RelocateFinished(pod_id, cancel, result)
+                Event::PodMigration(PodMigrationEvent::Finished(pod_id, cancel, result))
             },
             Msg::Live,
         )
@@ -608,7 +608,7 @@ impl App {
                         },
                     };
                 }
-                Event::VolumeMigrationFinished(volume_id, cancel, result)
+                Event::VolumeMigration(VolumeMigrationEvent::Finished(volume_id, cancel, result))
             },
             Msg::Live,
         )

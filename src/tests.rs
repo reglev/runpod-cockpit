@@ -1,5 +1,6 @@
 use super::*;
 use accounts::{Event, Screen};
+use live::{CatalogEvent, EditorEvent, PodMigrationEvent};
 mod profile_layout;
 mod screenshots;
 use runpod_cockpit::{
@@ -405,7 +406,9 @@ fn pod_form() -> App {
                 balance: Ok(10.),
             }))),
             Msg::Live(Live::Tab(Tab::Gpus)),
-            Msg::Live(Live::Offers(Ok(Arc::new(vec![offer])))),
+            Msg::Live(Live::Catalog(CatalogEvent::Offers(Ok(Arc::new(vec![
+                offer,
+            ]))))),
         ],
     );
     click(&mut app, labels.deploy);
@@ -425,7 +428,9 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
     );
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("sample".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "sample".into(),
+        ))))],
     );
     assert!(
         iced_test::simulator(app.view())
@@ -434,9 +439,9 @@ fn pod_dialog_explains_invalid_input_and_reaches_confirmation_at_minimum_size() 
     );
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Image(
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Image(
             "test/image:latest".into(),
-        )))],
+        ))))],
     );
     click(&mut app, labels.review_pod);
     click(&mut app, labels.back);
@@ -488,12 +493,16 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     };
     send(
         &mut app,
-        [Msg::Live(Live::Offers(Ok(Arc::new(vec![offer]))))],
+        [Msg::Live(Live::Catalog(CatalogEvent::Offers(Ok(
+            Arc::new(vec![offer]),
+        ))))],
     );
     click(&mut app, labels.deploy);
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("ollama".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "ollama".into(),
+        ))))],
     );
     click(&mut app, labels.browse_images);
     let templates: Vec<Template> = serde_json::from_str(
@@ -516,10 +525,12 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
     assert!(app.live.editor.is_some());
     send(
         &mut app,
-        [Msg::Live(Live::Deployed(Err(Failure::Refused {
-            capacity: true,
-            message: "HTTP 409 GPU_UNAVAILABLE".into(),
-        })))],
+        [Msg::Live(Live::Editor(EditorEvent::Deployed(Err(
+            Failure::Refused {
+                capacity: true,
+                message: "HTTP 409 GPU_UNAVAILABLE".into(),
+            },
+        ))))],
     );
     assert!(!app.live.busy);
     let form = app.live.editor.as_ref().expect("editor should stay open");
@@ -536,7 +547,12 @@ fn live_deploy_keeps_editor_open_on_capacity_refusal_and_retries_without_recreat
         "dataCenterId":"EU-CZ-1","cloud":"SECURE","status":"PROVISIONING","actions":["start","terminate"]
     }))
     .unwrap();
-    send(&mut app, [Msg::Live(Live::Deployed(Ok(Arc::new(pod))))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Deployed(Ok(
+            Arc::new(pod),
+        ))))],
+    );
     assert!(!app.live.busy);
     assert_eq!(app.live.tab, Tab::Pods);
     assert!(app.live.editor.is_none());
@@ -562,7 +578,9 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
     let labels = app.language.labels();
     send(
         &mut app,
-        [Msg::Live(Live::Edit(Edit::Name("studio".into())))],
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Name(
+            "studio".into(),
+        ))))],
     );
     click(&mut app, labels.browse_images);
     let templates:Vec<Template>=serde_json::from_str(r#"[
@@ -585,7 +603,12 @@ fn catalog_filters_and_preserves_form_values_for_both_selection_modes() {
     assert_eq!(form.image, "example/studio:cu128");
     assert!(!form.template);
     assert_eq!(form.size, "50");
-    send(&mut app, [Msg::Live(Live::Edit(Edit::Size("100".into())))]);
+    send(
+        &mut app,
+        [Msg::Live(Live::Editor(EditorEvent::Edit(Edit::Size(
+            "100".into(),
+        ))))],
+    );
     click(&mut app, labels.browse_images);
     send(&mut app, [search()]);
     click(&mut app, labels.use_template);
@@ -813,9 +836,9 @@ fn replacement_picker_opens_and_loads_alternatives() {
     };
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);
@@ -826,11 +849,13 @@ fn replacement_picker_opens_and_loads_alternatives() {
     send(
         &mut app,
         [
-            Msg::Live(Live::Open(live::Draft::Pod(
+            Msg::Live(Live::Editor(EditorEvent::Open(live::Draft::Pod(
                 "source".into(),
                 runpod_cockpit::runpod::operations::Action::Start,
+            )))),
+            Msg::Live(Live::PodMigration(PodMigrationEvent::Cancel(
+                "source".into(),
             ))),
-            Msg::Live(Live::CancelRelocation("source".into())),
         ],
     );
     assert!(app.live.editor.is_none());
@@ -903,9 +928,9 @@ fn replacement_picker_handles_community_pod_without_datacenter_or_network_volume
     assert!(app.live.busy, "catalog request should be pending");
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);
@@ -976,9 +1001,9 @@ fn community_local_disk_migration_accepts_offer_without_datacenter_or_s3() {
     };
     send(
         &mut app,
-        [Msg::Live(Live::AlternativesLoaded(Ok(Arc::new(vec![
-            offer,
-        ]))))],
+        [Msg::Live(Live::Editor(EditorEvent::AlternativesLoaded(
+            Ok(Arc::new(vec![offer])),
+        )))],
     );
     assert!(app.live.transfers.alternatives.is_some());
     assert!(!app.live.busy);

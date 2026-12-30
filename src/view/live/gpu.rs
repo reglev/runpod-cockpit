@@ -6,7 +6,7 @@ use crate::view::{
 use crate::{
     App, Msg,
     design::{GOLD, GREEN, MUTED},
-    live::{Draft, Event, Filter, Sort},
+    live::{CatalogEvent, Draft, EditorEvent, Event, Filter, Sort},
 };
 use iced::{
     Alignment::Center,
@@ -19,7 +19,7 @@ use runpod_cockpit::runpod::{
 };
 
 fn filter(value: Filter) -> Msg {
-    Msg::Live(Event::Filter(value))
+    Msg::Live(Event::Catalog(CatalogEvent::Filter(value)))
 }
 
 impl App {
@@ -141,8 +141,9 @@ impl App {
             } else if dc.name != dc.id {
                 site = site.push(text(&dc.name).size(12).color(MUTED));
             }
-            let deploy = (dc.availability != Stock::None)
-                .then_some(Msg::Live(Event::Open(Draft::Deploy(index))));
+            let deploy = (dc.availability != Stock::None).then_some(Msg::Live(Event::Editor(
+                EditorEvent::Open(Draft::Deploy(index)),
+            )));
             let line = row![
                 text(&offer.name).width(FillPortion(3)),
                 text(format!("{} GB", offer.memory)).width(85).color(MUTED),

@@ -9,7 +9,8 @@ use crate::{
     design::{GOLD, GREEN, MUTED, RED},
     domain::{PodId, PodStatus, VolumeId},
     live::{
-        Draft, Event, Tab,
+        AccessEvent, CatalogEvent, Draft, EditorEvent, Event, PodMigrationEvent, Tab,
+        VolumeMigrationEvent,
         starts::{Message, PodLogs, State, msg},
     },
 };
@@ -21,7 +22,9 @@ use iced::{
 use runpod_cockpit::runpod::{Snapshot, operations::Action, start::Failure};
 
 fn msg_cancel(id: &str) -> Msg {
-    Msg::Live(Event::CancelRelocation(PodId::from(id)))
+    Msg::Live(Event::PodMigration(PodMigrationEvent::Cancel(PodId::from(
+        id,
+    ))))
 }
 
 impl App {
@@ -33,7 +36,7 @@ impl App {
                 pick_list(
                     self.live.identities.choices.as_slice(),
                     Some(self.live.identities.selected),
-                    |identity| Msg::Live(Event::Identity(identity))
+                    |identity| Msg::Live(Event::Access(AccessEvent::Identity(identity)))
                 )
                 .padding(8),
                 gap(),
@@ -85,7 +88,12 @@ impl App {
                             && pod.permits(action)
                             && !(action == Action::Start
                                 && job.is_some_and(crate::live::starts::Job::active)))
-                        .then(|| Msg::Live(Event::Open(Draft::Pod(PodId::from(id), action))))
+                        .then(|| {
+                            Msg::Live(Event::Editor(EditorEvent::Open(Draft::Pod(
+                                PodId::from(id),
+                                action,
+                            ))))
+                        })
                     };
                     let ssh = ready && pod.proxy_user().is_some();
                     let buttons = row![
@@ -94,18 +102,27 @@ impl App {
                         btn(labels.restart, action(Action::Restart)),
                         btn(
                             labels.rename,
-                            (!self.live.transfers.busy(id))
-                                .then(|| Msg::Live(Event::Open(Draft::Rename(PodId::from(id)))))
+                            (!self.live.transfers.busy(id)).then(|| Msg::Live(Event::Editor(
+                                EditorEvent::Open(Draft::Rename(PodId::from(id)))
+                            )))
                         ),
                         btn(
                             labels.migrate_pod,
-                            (!self.live.transfers.busy(id))
-                                .then(|| Msg::Live(Event::MigratePod(PodId::from(id))))
+                            (!self.live.transfers.busy(id)).then(|| Msg::Live(
+                                Event::PodMigration(PodMigrationEvent::Open(PodId::from(id)))
+                            ))
                         ),
-                        btn("SSH", ssh.then(|| Msg::Live(Event::Shell(PodId::from(id))))),
+                        btn(
+                            "SSH",
+                            ssh.then(|| Msg::Live(Event::Access(AccessEvent::Shell(PodId::from(
+                                id
+                            )))))
+                        ),
                         btn(
                             labels.copy_ssh,
-                            ssh.then(|| Msg::Live(Event::Copy(PodId::from(id))))
+                            ssh.then(|| Msg::Live(Event::Access(AccessEvent::Copy(PodId::from(
+                                id
+                            )))))
                         ),
                         btn(labels.delete, action(Action::Terminate)).style(danger)
                     ]
@@ -196,7 +213,10 @@ impl App {
                                 links = links.push(
                                     btn_owned(
                                         format!(":{port} ↗"),
-                                        Some(Msg::Live(Event::OpenEndpoint(PodId::from(id), port))),
+                                        Some(Msg::Live(Event::Access(AccessEvent::OpenEndpoint(
+                                            PodId::from(id),
+                                            port,
+                                        )))),
                                     )
                                     .padding([5, 10]),
                                 );
@@ -353,7 +373,9 @@ impl App {
             gap(),
             btn(
                 labels.create_volume,
-                (!self.live.centers.is_empty()).then_some(Msg::Live(Event::Open(Draft::NewVolume)))
+                (!self.live.centers.is_empty()).then_some(Msg::Live(Event::Editor(
+                    EditorEvent::Open(Draft::NewVolume)
+                )))
             )
             .style(primary)
         ]]
@@ -380,17 +402,24 @@ impl App {
                             .width(Fill),
                         btn(
                             labels.gpu_finder,
-                            Some(Msg::Live(Event::FindGpus(volume.location.clone())))
+                            Some(Msg::Live(Event::Catalog(CatalogEvent::FindGpus(
+                                volume.location.clone()
+                            ))))
                         ),
                         btn(
                             labels.migrate_volume,
-                            (!self.live.transfers.volume_busy(id))
-                                .then(|| Msg::Live(Event::MigrateVolume(VolumeId::from(id))))
+                            (!self.live.transfers.volume_busy(id)).then(|| Msg::Live(
+                                Event::VolumeMigration(VolumeMigrationEvent::Open(VolumeId::from(
+                                    id
+                                )))
+                            ))
                         ),
                         btn(
                             labels.edit_volume,
                             (!self.live.transfers.volume_busy(id)).then(|| {
-                                Msg::Live(Event::Open(Draft::EditVolume(VolumeId::from(id))))
+                                Msg::Live(Event::Editor(EditorEvent::Open(Draft::EditVolume(
+                                    VolumeId::from(id),
+                                ))))
                             })
                         ),
                         btn(
@@ -399,7 +428,9 @@ impl App {
                                 && !self.live.transfers.volume_busy(id)
                                 && snapshot.pods.is_ok())
                             .then(|| {
-                                Msg::Live(Event::Open(Draft::DeleteVolume(VolumeId::from(id))))
+                                Msg::Live(Event::Editor(EditorEvent::Open(Draft::DeleteVolume(
+                                    VolumeId::from(id),
+                                ))))
                             })
                         )
                         .style(danger)
