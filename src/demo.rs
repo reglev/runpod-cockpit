@@ -24,6 +24,7 @@ impl Pod {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Profile {
     pub name: String,
     pub group: &'static str,
@@ -33,12 +34,14 @@ pub(crate) struct Profile {
     pub pod: Pod,
     pub hourly: f32,
 }
+#[derive(Debug)]
 pub(crate) struct Volume {
     pub name: &'static str,
     pub dc: &'static str,
     pub gb: Option<u32>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Demo {
     pub profiles: Vec<Profile>,
     pub volumes: Vec<Volume>,

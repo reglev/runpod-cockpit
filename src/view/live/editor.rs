@@ -19,7 +19,7 @@ fn edit(change: Edit) -> Msg {
     Msg::Live(Event::Edit(change))
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Mount {
     id: Option<String>,
     label: String,

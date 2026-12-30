@@ -54,7 +54,7 @@ impl fmt::Display for Language {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Choice<T> {
     pub value: T,
     label: &'static str,

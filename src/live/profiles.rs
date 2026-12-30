@@ -66,13 +66,13 @@ pub(crate) fn msg(m: Message) -> Msg {
     Msg::Live(Event::Profiles(m))
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Selection {
     pub root: String,
     pub id: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Group {
     pub selection: Selection,
     pub data: Option<Arc<Catalog>>,
@@ -100,6 +100,7 @@ impl Group {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Browser {
     pub plugins: plugins::Plugins,
     probe_token: Option<Arc<()>>,

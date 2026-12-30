@@ -31,6 +31,7 @@ pub(crate) enum Edit {
     Confirmation(String),
 }
 
+#[derive(Debug)]
 pub(crate) struct Form {
     pub deploy_error: Option<runpod_cockpit::runpod::start::Failure>,
     pub draft: Draft,

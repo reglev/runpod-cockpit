@@ -29,6 +29,18 @@ pub(crate) struct Relocate {
     pub target: Arc<Mutex<Option<String>>>,
 }
 
+// The S3 progress counters are opaque to formatting.
+impl std::fmt::Debug for Relocate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relocate")
+            .field("volumes", &self.volumes)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Stage {
     Preparing,
@@ -39,6 +51,22 @@ pub(crate) enum Stage {
     Done { pod: String },
     Failed { reason: String },
     Cancelled,
+}
+
+// `Phase` is opaque to formatting.
+impl std::fmt::Debug for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preparing => f.write_str("Preparing"),
+            Self::CreatingVolumes => f.write_str("CreatingVolumes"),
+            Self::Copying(name) => f.debug_tuple("Copying").field(name).finish(),
+            Self::CreatingPod => f.write_str("CreatingPod"),
+            Self::Local(_) => f.write_str("Local(..)"),
+            Self::Done { pod } => f.debug_struct("Done").field("pod", pod).finish(),
+            Self::Failed { reason } => f.debug_struct("Failed").field("reason", reason).finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +107,7 @@ pub(crate) enum VolumeFailure {
     Cancelled,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct PodMigration {
     pub pod_id: String,
     pub stage: PodStage,
@@ -116,7 +144,7 @@ impl PodMigration {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct VolumeMigration {
     pub volume_id: String,
     pub stage: VolumeDialogStage,
@@ -154,6 +182,17 @@ pub(crate) struct VolumeTransfer {
     pub target: Arc<Mutex<Option<String>>>,
 }
 
+// The S3 progress counters are opaque to formatting.
+impl std::fmt::Debug for VolumeTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolumeTransfer")
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VolumeStage {
     Preparing,
@@ -164,7 +203,7 @@ pub(crate) enum VolumeStage {
     Cancelled,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Transfers {
     pub active: BTreeMap<String, Relocate>,
     pub volume_active: BTreeMap<String, VolumeTransfer>,
@@ -518,6 +557,19 @@ struct VolumeContext {
     reviewed_price: Option<f64>,
 }
 
+impl std::fmt::Debug for VolumeContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolumeContext")
+            .field("account_id", &self.account_id)
+            .field("target", &self.target)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .field("reviewed_volume", &self.reviewed_volume)
+            .field("reviewed_price", &self.reviewed_price)
+            .finish_non_exhaustive()
+    }
+}
+
 async fn migrate_volume(
     client: &runpod_cockpit::runpod::Runpod,
     volume_id: &str,
@@ -633,6 +685,18 @@ struct Context {
     progress: SharedProgress,
     stage: Arc<Mutex<Stage>>,
     cancel: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("account_id", &self.account_id)
+            .field("copy_disk", &self.copy_disk)
+            .field("target", &self.target)
+            .field("stage", &self.stage)
+            .field("cancel", &self.cancel)
+            .finish_non_exhaustive()
+    }
 }
 
 async fn relocate(

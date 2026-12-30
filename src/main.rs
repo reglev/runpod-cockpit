@@ -137,6 +137,7 @@ enum Msg {
     Confirm,
     CopySsh(usize),
 }
+#[derive(Debug)]
 struct App {
     live: live::Dashboard,
     // Main window and data source

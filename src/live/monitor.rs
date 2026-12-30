@@ -19,6 +19,20 @@ pub(crate) struct Watch {
     pub lines: Vec<String>,
 }
 
+// `Progress` is opaque to formatting.
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("started", &self.started)
+            .field("next", &self.next)
+            .field("ready", &self.ready)
+            .field("checked", &self.checked)
+            .field("error", &self.error)
+            .field("lines", &self.lines)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Sample {
     id: String,

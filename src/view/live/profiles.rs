@@ -28,7 +28,7 @@ use iced::{
 };
 use runpod_plugin_api::Kind;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Choice {
     id: String,
     active: bool,

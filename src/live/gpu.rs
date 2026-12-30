@@ -26,6 +26,7 @@ pub(crate) enum Filter {
     Sort(Sort),
 }
 
+#[derive(Debug)]
 pub(crate) struct Finder {
     pub offers: Arc<Vec<Offer>>,
     pub updated: Option<Instant>,

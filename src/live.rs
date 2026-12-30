@@ -111,6 +111,7 @@ pub(crate) enum Event {
     ),
 }
 
+#[derive(Debug)]
 pub(crate) enum Notice {
     Failure(Error),
     Success(Option<String>),
@@ -139,7 +140,7 @@ pub(crate) enum Notice {
     EndpointError,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Dashboard {
     pub profiles: profiles::Browser,
     pub monitors: std::collections::BTreeMap<String, monitor::Watch>,

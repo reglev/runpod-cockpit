@@ -32,7 +32,7 @@ impl Plugin {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice(pub usize, pub String);
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,7 +40,7 @@ impl std::fmt::Display for Choice {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Manifest {
     protocol: u32,
     id: String,
@@ -145,12 +145,12 @@ pub(crate) enum Event {
     Use(usize),
     Remove(usize),
 }
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Plugins {
     pub saved: Vec<Plugin>,
     pub dialog: Option<Dialog>,
 }
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Dialog {
     token: Arc<()>,
     pub source: String,

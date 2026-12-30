@@ -22,7 +22,7 @@ impl std::fmt::Display for Design {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Colors {
     pub bg: Color,
     pub panel: Color,
@@ -105,7 +105,7 @@ impl Design {
 
 mod aurora;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Activity {
     Idle,
     Starting,
@@ -129,6 +129,7 @@ impl Activity {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum Art {
     Banner(Design, f32, Activity),
     Metric(usize, Colors),

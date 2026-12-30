@@ -140,6 +140,7 @@ fn redact(line: &str) -> String {
         .join(" ")
 }
 
+#[derive(Debug)]
 pub(crate) struct Running {
     pub token: Arc<()>,
     pub cancel: Arc<AtomicBool>,

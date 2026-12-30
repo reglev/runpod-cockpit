@@ -34,6 +34,7 @@ pub(crate) fn msg(message: Message) -> Msg {
     Msg::PodStart(message)
 }
 
+#[derive(Debug)]
 pub(crate) struct Jobs {
     pub retry: bool,
     pub seconds: u64,
@@ -67,6 +68,7 @@ impl Jobs {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Job {
     pub migration: Option<Plan>,
     pub attempt: u32,
@@ -77,6 +79,7 @@ pub(crate) struct Job {
     original_status: String,
 }
 
+#[derive(Debug)]
 pub(crate) enum State {
     Migrated(String),
     PriceLimit(f64),

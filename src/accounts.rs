@@ -78,7 +78,7 @@ pub(crate) enum Event {
     Loaded(Arc<Snapshot>),
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Form {
     pub name: String,
     pub key: Secret,
@@ -93,6 +93,18 @@ pub(crate) struct Session {
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
+// The API client holds the key and is deliberately left out.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("account", &self.account)
+            .field("source", &self.source)
+            .field("snapshot", &self.snapshot)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Accounts {
     pub screen: Screen,
     pub saved: Vec<Account>,
@@ -362,6 +374,27 @@ async fn connect(account: Account) -> Result<(Account, Secret, Source), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_api_key() {
+        let key = Secret::new("rpa_debug_canary".to_owned());
+        let form = Form {
+            key: key.clone(),
+            ..Form::default()
+        };
+        let session = Session {
+            account: Account {
+                id: "one".into(),
+                name: "One".into(),
+            },
+            source: Source::Temporary,
+            client: Runpod::new(key).expect("client"),
+            snapshot: None,
+        };
+        let output = format!("{form:?} {session:?}");
+        assert!(output.contains("Session"));
+        assert!(!output.contains("rpa_debug_canary"));
+    }
 
     #[test]
     fn startup_uses_saved_preference_then_falls_back() {

@@ -54,6 +54,7 @@ impl fmt::Display for Identity {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Identities {
     pub choices: Vec<Identity>,
     pub selected: Identity,

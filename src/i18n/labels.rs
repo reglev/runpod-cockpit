@@ -1,4 +1,5 @@
 //! All locales must supply the same fields at compile time.
+#[derive(Debug)]
 pub(crate) struct Labels {
     pub config_unreadable: &'static str,
     pub config_invalid: &'static str,

@@ -514,7 +514,7 @@ fn is_template_name(name: &OsStr) -> bool {
         && !denied_name(name)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Plan {
     files: BTreeMap<PathBuf, PathBuf>,
 }

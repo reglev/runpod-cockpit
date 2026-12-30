@@ -17,7 +17,7 @@ pub(crate) enum ImageEvent {
     Back,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ImagePicker {
     pub open: bool,
     pub community: bool,
