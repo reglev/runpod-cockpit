@@ -60,7 +60,7 @@ impl App {
             Msg::Theme(design) => {
                 self.design = design;
                 if !self.is_demo() {
-                    let _ = design.save();
+                    design.save();
                 }
             }
             Msg::Language(language) => self.change_language(language),
@@ -116,7 +116,7 @@ impl App {
     pub(super) fn change_language(&mut self, language: crate::Language) {
         self.language = language;
         if !self.is_demo() {
-            let _ = language.save();
+            language.save();
         }
     }
 

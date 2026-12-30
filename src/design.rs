@@ -44,15 +44,16 @@ impl Design {
             _ => Self::Aurora,
         }
     }
-    pub(crate) fn save(self) -> std::io::Result<()> {
-        settings::write(
+    /// Keep the theme for the next start. A failure is reported on stderr.
+    pub(crate) fn save(self) {
+        settings::remember(
             settings::Key::Theme,
             match self {
                 Self::Aurora => "Aurora",
                 Self::Darkmode => "Darkmode",
                 Self::Paper => "Papier",
             },
-        )
+        );
     }
     pub(crate) fn colors(self) -> Colors {
         let [bg, panel, field, edge, accent, secondary] = match self {

@@ -29,13 +29,14 @@ impl Language {
         }
     }
 
-    pub(crate) fn save(self) -> std::io::Result<()> {
+    /// Keep the language for the next start. A failure is reported on stderr.
+    pub(crate) fn save(self) {
         let code = match self {
             Self::English => "en",
             Self::German => "de",
             Self::Spanish => "es",
         };
-        settings::write(settings::Key::Language, code)
+        settings::remember(settings::Key::Language, code);
     }
 
     pub(crate) fn labels(self) -> &'static Labels {
