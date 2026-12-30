@@ -11,7 +11,7 @@ use runpod_cockpit::runpod::{
     operations::{Action, Change},
     start::Failure,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
@@ -20,6 +20,9 @@ pub(crate) enum Event {
     Review,
     Back,
     Confirm,
+    /// Send the deploy again after a capacity refusal; issued by the timer.
+    RetryDeploy,
+    StopDeployRetry,
     Finished(Result<Option<String>, Error>),
     Deployed(Result<Arc<Pod>, Failure>),
     /// Load replacement offers for a pod that cannot start where it is.
@@ -38,6 +41,8 @@ impl Event {
             | Self::Review
             | Self::Back
             | Self::Confirm
+            | Self::RetryDeploy
+            | Self::StopDeployRetry
             | Self::Alternatives => Gate::Request,
             Self::Finished(_) | Self::AlternativesLoaded(_) => Gate::Response,
             // A deploy keeps the editor open and decides for itself whether
@@ -126,6 +131,12 @@ impl App {
                     form.back();
                 }
             }
+            Event::StopDeployRetry => {
+                if let Some(form) = live.editor.as_mut() {
+                    form.retry_wait = None;
+                }
+            }
+            Event::RetryDeploy => return self.retry_deploy(),
             Event::Confirm => return self.confirm_change(),
             Event::Finished(result) => {
                 live.notice = Some(match result {
@@ -203,13 +214,49 @@ impl App {
                 live.notice = Some(Notice::Failure(Error::UnknownOutcome));
             }
             Err(error) => {
-                form.deploy_error = Some(error);
+                form.deployment_failed(error);
                 return Task::none();
             }
         }
         self.accounts
             .update(accounts::Event::Refresh)
             .map(Msg::Account)
+    }
+
+    /// Send the reviewed deploy again once its capacity retry is due.
+    fn retry_deploy(&mut self) -> Task<Msg> {
+        let Some(session) = &self.accounts.session else {
+            return Task::none();
+        };
+        let Some(snapshot) = session.snapshot.clone() else {
+            return Task::none();
+        };
+        let live = &mut self.live;
+        let Some(form) = live.editor.as_mut() else {
+            return Task::none();
+        };
+        if !form.retry_due(Instant::now()) {
+            return Task::none();
+        }
+        let Some(change) = form.confirmed() else {
+            form.retry_wait = None;
+            return Task::none();
+        };
+        if !matches!(change, Change::Deploy { .. }) {
+            return Task::none();
+        }
+        if !change.valid_for(&snapshot) {
+            form.deploy_error = Some(Failure::Api(Error::Conflict));
+            form.retry_wait = None;
+            return Task::none();
+        }
+        form.begin_deploy();
+        live.busy = true;
+        let client = session.client.clone();
+        Task::perform(
+            async move { client.deploy(&change, &snapshot).await.map(Arc::new) },
+            |result| msg(Event::Deployed(result)),
+        )
     }
 
     /// Load the offers a pod could be relocated to when it cannot start
@@ -289,7 +336,7 @@ impl App {
         let client = session.client.clone();
         if matches!(change, Change::Deploy { .. }) {
             if let Some(form) = live.editor.as_mut() {
-                form.deploy_error = None;
+                form.begin_deploy();
             }
             live.busy = true;
             return Task::perform(

@@ -59,6 +59,9 @@ impl App {
         let Some(session) = self.accounts.session.as_ref() else {
             return Task::none();
         };
+        if session.is_demo() {
+            return Task::none();
+        }
         let Some(pods) = session.snapshot.as_ref().and_then(|s| s.pods.as_ref().ok()) else {
             return Task::none();
         };

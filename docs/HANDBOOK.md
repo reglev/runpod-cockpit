@@ -50,7 +50,7 @@ the pod creation form.
 | Ctrl+L | Profiles |
 | Ctrl+R | Refresh the current view |
 
-In demo mode, Ctrl+P, Ctrl+N and Ctrl+R are available. Open dialogs take
+All tabs and refresh are available in demo mode too. Open dialogs take
 precedence over keyboard shortcuts.
 
 - **Profile packages:** **Profiles → Add plugin** opens the local
@@ -81,8 +81,9 @@ precedence over keyboard shortcuts.
   `curl` or `runpodctl` are needed locally. Required are system OpenSSH and an
   SSH key matching the account. Only the remote Linux pod runs the setup with
   Bash. **Start** can create billable resources. The configured location and
-  GPU type are used. A start is only optionally retried when capacity is
-  clearly missing. `COST_GUARD_HOURS` schedules a server-side stop (`stopAt`)
+  GPU type are used. A start or repair is only optionally retried when
+  capacity is clearly missing, using the same retry policy as pod creation
+  and pod starts (default 30 seconds, 5 to 3600 seconds). `COST_GUARD_HOURS` schedules a server-side stop (`stopAt`)
   when creating a pod or restarting a stopped pod. A pod that is already
   running keeps its existing deadline. The stop deletes nothing; storage keeps
   costing. Existing timers of the old shell scripts stay active independently.
@@ -103,10 +104,14 @@ precedence over keyboard shortcuts.
   click or optionally every 60 seconds. Without a location, Runpod only
   returns general availability, not a reservation.
 - **Pods:** Create a pod with an image or template ID from a GPU row.
-  After **Create pod now**, the dialog shows the running request. If it is
-  rejected, the template and inputs are kept and the error message is shown
-  directly in the dialog. On success, the new pod appears immediately in the
-  pod list. If the result is unclear, check the pod list before trying again.
+  After **Create pod now**, the dialog shows the running request. Retrying on
+  an explicit GPU capacity rejection can be enabled in step 2/2 (default 30
+  seconds, adjustable between 5 and 3600 seconds). The countdown and attempt
+  are shown in the dialog; **Cancel retries** stops the loop. Other rejections
+  and unclear outcomes are never retried automatically. The template and
+  inputs are kept and the error message is shown directly in the dialog. On
+  success, the new pod appears immediately in the pod list. If the result is
+  unclear, check the pod list before trying again.
   **Browse images** shows official and verified pod templates from the Runpod
   catalog, optionally also the community top 100. Searching by name, image,
   tag and ID works within the selected list. The suggestions take the GPU
@@ -118,7 +123,8 @@ precedence over keyboard shortcuts.
   stopped, restarted or deleted. Stopping and permanent deletion are separate.
 - **Starting a stopped GPU pod:** In the start dialog, retrying on an explicit
   capacity rejection can be enabled (default: 30 seconds, adjustable between
-  5 and 3600 seconds).
+  5 and 3600 seconds, using the same retry policy as pod creation and
+  profiles).
   The reason and the remaining wait time are shown directly at the pod.
   **Cancel retry** ends the loop. It also ends when disconnecting or quitting
   the cockpit. Without migration enabled, only the same pod is started again.
@@ -241,14 +247,18 @@ the Runpod console.
 
 ## Demo without an account
 
-**Open demo** works with local sample data. Actions only change the in-memory
-state until the next start. In the top right, theme and language
-(**English**, **Deutsch**, **Español**) can be selected independently. Both
-settings persist after a restart. The default is German.
-In demo mode, no projects, shell scripts or Runpod services are called.
-To try it out: `llama-local` for the profile switch, `ComfyUI Profile`
-for start/cancel, `Pods → qwen-32b → Restart` for the tunnel repair.
-The GPU retry is only a setting for now. Tests: `cargo test --locked`.
+`--demo` and **Open demo** open the same dashboard as live mode, with the
+Overview, Pods, Volumes, GPU finder and Profiles tabs, including synthetic
+plugins, profiles, GPU offers, pods and volumes. Actions such as deploy, start,
+stop, resize, migrate, profile status/start/stop/rename and plugin setup update
+only the in-memory sample state and finish synchronously. **Disconnect**
+returns to the account selection; **Open demo** starts a fresh dashboard.
+
+In the top right, theme and language (**English**, **Deutsch**, **Español**)
+can be selected independently; demo defaults to German and does not save
+preferences. In demo mode, no projects or shell scripts are read, no dialogs
+open the local filesystem, and no Runpod, vault, browser, SSH or other network
+services are called. Tests: `cargo test --locked`.
 
 ## Shared Rust crates and native CLIs
 

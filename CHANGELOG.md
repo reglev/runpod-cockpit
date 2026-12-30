@@ -7,6 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 - An unreadable plugin registry or profile selection is no longer replaced by an empty one. Preferences that cannot be read or saved are reported on stderr.
 - Internal restructuring without a change to the interface: per-area event handlers for the live dashboard, typed IDs and pod states, `Debug` on every type and a lint policy in `Cargo.toml`.
 
+## [0.2.2] – 2026-12-29
+
+- `--demo` and **Open demo** now use the regular dashboard with synthetic pods, volumes, GPU offers, profiles and plugins. Demo actions update only in-memory state and never touch projects, the filesystem, the vault or Runpod services.
+- Share the GPU-capacity retry policy across pod creation, starting stopped pods and profile workflows (same 30 s default and 5–3600 s clamp). Pod creation retries explicit capacity refusals with a visible countdown and **Cancel retries**.
+
 ## [0.2.1] – 2026-12-28
 
 First published release of the 0.2 line. The tag v0.2.0 exists, but its release was never published because GitHub could not assign macOS arm64 runners; 0.2.1 contains everything listed under 0.2.0 below.
@@ -36,6 +41,7 @@ First versioned Rust release of Runpod Cockpit.
 - Manual GPU selection and optional migration on missing capacity. Local disk copy is experimental.
 - Read-only display of local LLM and ComfyUI profiles.
 
+[0.2.2]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.2.2
 [0.2.1]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.2.1
 [0.2.0]: https://github.com/reglev/runpod-cockpit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/reglev/runpod-cockpit/releases/tag/v0.1.0

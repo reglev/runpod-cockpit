@@ -13,6 +13,7 @@ pub(crate) mod monitor;
 mod pod_migration;
 pub(crate) mod profiles;
 pub(crate) mod relocate;
+pub(crate) mod retry;
 mod s3_key;
 pub(crate) mod ssh;
 pub(crate) mod starts;
@@ -140,8 +141,34 @@ pub(crate) struct Dashboard {
     pub editor: Option<Form>,
 }
 
+impl Dashboard {
+    /// Construct a dashboard without inspecting the local SSH directory.
+    pub(crate) fn blank() -> Self {
+        Self {
+            profiles: profiles::Browser::default(),
+            monitors: std::collections::BTreeMap::new(),
+            starts: starts::Jobs::default(),
+            transfers: relocate::Transfers::default(),
+            identities: ssh::Identities::demo(),
+            images: ImagePicker::default(),
+            tab: Tab::default(),
+            busy: false,
+            notice: None,
+            finder: Finder::default(),
+            centers: Arc::default(),
+            editor: None,
+        }
+    }
+}
+
 impl App {
     pub(super) fn update_live(&mut self, event: Event) -> Task<Msg> {
+        // The offline demo answers everything that would leave the process.
+        if !matches!(event, Event::ProfileSnapshot(..) | Event::Profiles(_))
+            && let Some(task) = self.demo_live_event(&event)
+        {
+            return task;
+        }
         if !self.admit(event.gate()) {
             return Task::none();
         }
@@ -260,6 +287,19 @@ impl App {
                     Err(profiles::actions::Failure::Status),
                 )));
             };
+            if session.is_demo() {
+                let status = crate::demo::profile_status(&profile, kind, &base);
+                let task = self
+                    .live
+                    .profiles
+                    .update(profiles::Message::Checked(token, Ok(status)), Some(&base))
+                    .map(profiles::msg);
+                self.live.profiles.log.status = Some(profiles::TimedStatus {
+                    elapsed: crate::demo::status_duration(),
+                    result: Ok(status),
+                });
+                return task;
+            }
             let client = session.client.clone();
             return Task::perform(
                 async move {
@@ -296,6 +336,9 @@ impl App {
             .profiles
             .update(message, snapshot.as_deref())
             .map(profiles::msg);
+        if let Some((token, request)) = self.live.profiles.demo_request.take() {
+            return self.demo_profile_execute(token, &request);
+        }
         if refresh {
             return Task::batch([
                 task,

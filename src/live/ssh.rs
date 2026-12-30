@@ -61,6 +61,13 @@ pub(crate) struct Identities {
 }
 
 impl Identities {
+    pub(crate) fn demo() -> Self {
+        Self {
+            choices: vec![Identity::OpenSsh],
+            selected: Identity::OpenSsh,
+        }
+    }
+
     fn discover(home: Option<&Path>) -> Self {
         let mut choices = Vec::new();
         if let Some(home) = home {

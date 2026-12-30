@@ -6,7 +6,7 @@ use crate::view::{
 use crate::{
     App, Msg,
     design::{GOLD, GREEN, MUTED, RED},
-    live::{Draft, Edit, EditorEvent, Event, Form, ImageEvent, S3Event},
+    live::{Draft, Edit, EditorEvent, Event, Form, ImageEvent, S3Event, retry},
 };
 use iced::{
     Alignment::Center,
@@ -14,6 +14,7 @@ use iced::{
     widget::{checkbox, column, container, pick_list, row, rule, scrollable, text, text_input},
 };
 use runpod_cockpit::runpod::{Snapshot, operations::Action};
+use std::time::Instant;
 
 fn edit(change: Edit) -> Msg {
     Msg::Live(Event::Editor(EditorEvent::Edit(change)))
@@ -79,9 +80,13 @@ impl App {
         } else {
             self.edit_live(form, snapshot)
         };
-        let pending = matches!(form.draft, Draft::Deploy(_))
-            && form.review.is_some()
-            && (self.live.busy || self.accounts.busy);
+        let deploy = matches!(form.draft, Draft::Deploy(_));
+        let pending = deploy && form.review.is_some() && (self.live.busy || self.accounts.busy);
+        let max_height = if form.deploy_error.is_some() {
+            if deploy { 250 } else { 235 }
+        } else {
+            370
+        };
         let mut card = column![
             row![
                 text(title).size(22),
@@ -93,14 +98,29 @@ impl App {
             ]
             .align_y(Center),
             text(account).size(15).color(colors.accent),
-            container(scrollable(contents)).max_height(if form.deploy_error.is_some() {
-                235
-            } else {
-                370
-            }),
-            rule::horizontal(1)
+            container(scrollable(contents)).max_height(max_height),
         ]
         .spacing(13);
+        if deploy && form.review.is_some() {
+            let mut options = row![
+                checkbox(form.retry.enabled)
+                    .label(labels.retry)
+                    .on_toggle(|value| edit(Edit::Retry(value)))
+            ]
+            .spacing(9)
+            .align_y(Center);
+            if form.retry.enabled {
+                options = options
+                    .push(pick_list(
+                        retry::CHOICES,
+                        Some(form.retry.seconds),
+                        |delay| edit(Edit::Delay(delay)),
+                    ))
+                    .push(text(labels.seconds));
+            }
+            card = card.push(options);
+        }
+        card = card.push(rule::horizontal(1));
         if pending {
             card = card.push(
                 text(if self.live.busy {
@@ -114,7 +134,7 @@ impl App {
         } else {
             if let Some(error) = &form.deploy_error {
                 use runpod_cockpit::runpod::start::Failure;
-                let detail = match error {
+                let message = match error {
                     Failure::Api(error) => self
                         .account_error(crate::accounts::Error::Api(*error))
                         .to_owned(),
@@ -127,8 +147,22 @@ impl App {
                         }
                     ),
                 };
-                card = card
-                    .push(container(scrollable(text(detail).size(15).color(RED))).max_height(120));
+                let mut detail = column![].spacing(4);
+                if let Some(deadline) = form.retry_wait {
+                    let seconds = retry::remaining_seconds(deadline, Instant::now());
+                    detail = detail.push(
+                        text(
+                            labels
+                                .profile_retry_wait
+                                .replace("{attempt}", &form.deploy_attempt.to_string())
+                                .replace("{delay}", &seconds.to_string()),
+                        )
+                        .size(15)
+                        .color(GOLD),
+                    );
+                }
+                detail = detail.push(text(message).size(15).color(RED));
+                card = card.push(container(scrollable(detail)).max_height(120));
             }
             card = card.push(self.editor_actions(form, snapshot));
         }
@@ -211,6 +245,12 @@ impl App {
             actions = actions.push(text("2 / 2").color(MUTED)).push(btn(
                 labels.back,
                 Some(Msg::Live(Event::Editor(EditorEvent::Back))),
+            ));
+        }
+        if form.retry_wait.is_some() {
+            actions = actions.push(btn(
+                labels.end_retry,
+                Some(Msg::Live(Event::Editor(EditorEvent::StopDeployRetry))),
             ));
         }
         actions.push(gap()).push(submit).into()
@@ -474,7 +514,13 @@ impl App {
 
     fn review_live<'a>(&'a self, form: &'a Form, snapshot: &'a Snapshot) -> Ui<'a> {
         let labels = self.language.labels();
-        let mut body = column![text(form.name.trim()).size(20)].spacing(12);
+        let mut body = column![text(form.name.trim()).size(20)].spacing(
+            if matches!(form.draft, Draft::Deploy(_)) {
+                8
+            } else {
+                12
+            },
+        );
         if !form.location.is_empty() {
             body = body.push(text(&form.location).color(MUTED));
         }
@@ -494,17 +540,17 @@ impl App {
                         use crate::live::starts::{Message, msg};
                         let starts = &self.live.starts;
                         let mut options = row![
-                            checkbox(starts.retry)
+                            checkbox(starts.retry.enabled)
                                 .label(labels.retry)
                                 .on_toggle(|v| msg(Message::Retry(v)))
                         ]
                         .spacing(9)
                         .align_y(Center);
-                        if starts.retry {
+                        if starts.retry.enabled {
                             options = options
                                 .push(pick_list(
-                                    [5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600],
-                                    Some(starts.seconds),
+                                    retry::CHOICES,
+                                    Some(starts.retry.seconds),
                                     |delay| msg(Message::Delay(delay)),
                                 ))
                                 .push(text(labels.seconds));

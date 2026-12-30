@@ -1,10 +1,12 @@
 //! Freeze a validated change for review before sending any write request.
+use super::retry::{self, Policy};
 use crate::domain::{PodId, VolumeId};
 use runpod_cockpit::runpod::{
     Snapshot,
     catalog::{Center, Offer},
     images::Template,
     operations::{Action, Change},
+    start::Failure,
 };
 
 #[derive(Clone, Debug)]
@@ -29,6 +31,8 @@ pub(crate) enum Edit {
     Ssh(bool),
     AutoMigrate(bool),
     CopyDisk(bool),
+    Retry(bool),
+    Delay(u64),
     Confirmation(String),
 }
 
@@ -38,7 +42,10 @@ pub(crate) enum Edit {
     reason = "independent form checkboxes, not states of one machine"
 )]
 pub(crate) struct Form {
-    pub deploy_error: Option<runpod_cockpit::runpod::start::Failure>,
+    pub deploy_error: Option<Failure>,
+    pub retry: Policy,
+    pub deploy_attempt: u32,
+    pub retry_wait: Option<std::time::Instant>,
     pub draft: Draft,
     pub name: String,
     pub image: String,
@@ -69,6 +76,9 @@ impl Form {
     ) -> Option<Self> {
         let mut form = Self {
             deploy_error: None,
+            retry: Policy::default(),
+            deploy_attempt: 0,
+            retry_wait: None,
             draft,
             name: String::new(),
             image: String::new(),
@@ -134,6 +144,27 @@ impl Form {
             self.copy_disk = value;
             return;
         }
+        if let Edit::Retry(value) = event {
+            if matches!(self.draft, Draft::Deploy(_)) {
+                self.retry.enabled = value;
+                if !self.retry.enabled {
+                    self.retry_wait = None;
+                }
+            }
+            return;
+        }
+        if let Edit::Delay(value) = event {
+            if matches!(self.draft, Draft::Deploy(_)) {
+                self.retry.set_seconds(value);
+                if self.retry_wait.is_some() {
+                    self.retry_wait = Some(
+                        std::time::Instant::now()
+                            + std::time::Duration::from_secs(self.retry.seconds),
+                    );
+                }
+            }
+            return;
+        }
         if let Edit::AutoMigrate(value) = event {
             if matches!(self.draft, Draft::Pod(_, Action::Start)) {
                 self.auto_migrate = value;
@@ -182,7 +213,11 @@ impl Form {
             Edit::Tier(value) => self.tier = value,
             Edit::Mount(id) => self.mount = id,
             Edit::Ssh(enabled) => self.ssh = enabled,
-            Edit::Confirmation(_) | Edit::AutoMigrate(_) | Edit::CopyDisk(_) => (),
+            Edit::Confirmation(_)
+            | Edit::AutoMigrate(_)
+            | Edit::CopyDisk(_)
+            | Edit::Retry(_)
+            | Edit::Delay(_) => (),
         }
     }
 
@@ -248,9 +283,33 @@ impl Form {
     pub(crate) fn back(&mut self) {
         if self.editable() {
             self.deploy_error = None;
+            self.retry_wait = None;
+            self.deploy_attempt = 0;
             self.review = None;
             self.review_requested = false;
         }
+    }
+
+    pub(crate) fn begin_deploy(&mut self) {
+        self.deploy_error = None;
+        self.retry_wait = None;
+        self.deploy_attempt = self.deploy_attempt.saturating_add(1).max(1);
+    }
+
+    pub(crate) fn deployment_failed(&mut self, error: Failure) {
+        let capacity = matches!(error, Failure::Refused { capacity: true, .. });
+        self.deploy_error = Some(error);
+        if capacity && self.retry.enabled && self.deploy_attempt < retry::MAX_ATTEMPTS {
+            self.retry_wait = Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(self.retry.seconds),
+            );
+        } else {
+            self.retry_wait = None;
+        }
+    }
+
+    pub(crate) fn retry_due(&self, now: std::time::Instant) -> bool {
+        matches!(self.draft, Draft::Deploy(_)) && self.retry_wait.is_some_and(|at| at <= now)
     }
 
     pub(crate) fn confirmed(&self) -> Option<Change> {

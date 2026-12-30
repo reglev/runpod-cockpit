@@ -1,5 +1,6 @@
 //! Separate observation (GET) from retries (POST). Only an explicit capacity
 //! refusal can schedule another paid start, never a stale EXITED snapshot.
+use super::retry::{self, Policy};
 use crate::{
     App, Msg,
     domain::{PodId, PodStatus},
@@ -16,8 +17,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-pub(crate) const DEFAULT_SECONDS: u64 = 30;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -37,10 +36,9 @@ pub(crate) fn msg(message: Message) -> Msg {
     Msg::PodStart(message)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Jobs {
-    pub retry: bool,
-    pub seconds: u64,
+    pub retry: Policy,
     pub jobs: BTreeMap<PodId, Job>,
     pub logs: Option<PodLogs>,
 }
@@ -50,17 +48,6 @@ pub(crate) struct Jobs {
 pub(crate) struct PodLogs {
     pub pod: PodId,
     pub lines: Result<Vec<String>, Error>,
-}
-
-impl Default for Jobs {
-    fn default() -> Self {
-        Self {
-            retry: true,
-            seconds: DEFAULT_SECONDS,
-            jobs: BTreeMap::new(),
-            logs: None,
-        }
-    }
 }
 
 impl Jobs {
@@ -133,8 +120,10 @@ impl Job {
                 message,
                 capacity: true,
             }) => match self.delay {
-                Some(delay) => State::Waiting(now + delay, message),
-                None => State::Failed(Failure::Refused {
+                Some(delay) if self.attempt < retry::MAX_ATTEMPTS => {
+                    State::Waiting(now + delay, message)
+                }
+                _ => State::Failed(Failure::Refused {
                     message,
                     capacity: true,
                 }),
@@ -157,6 +146,9 @@ impl Job {
 
 impl App {
     pub(crate) fn update_start(&mut self, message: Message) -> Task<Msg> {
+        if self.is_demo() {
+            return self.demo_start(message);
+        }
         let Some(session) = self.accounts.session.as_mut() else {
             return Task::none();
         };
@@ -179,11 +171,11 @@ impl App {
         let now = Instant::now();
         let (id, retry, observe) = match message {
             Message::Retry(value) => {
-                jobs.retry = value;
+                jobs.retry.enabled = value;
                 return Task::none();
             }
             Message::Delay(seconds) => {
-                jobs.seconds = seconds.clamp(5, 3600);
+                jobs.retry.set_seconds(seconds);
                 return Task::none();
             }
             Message::Cancel(id) => {
@@ -210,7 +202,7 @@ impl App {
                 {
                     return Task::none();
                 }
-                let delay = jobs.retry.then(|| Duration::from_secs(jobs.seconds));
+                let delay = jobs.retry.delay();
                 jobs.logs = None;
                 let mut job = Job::new(pod, delay, now);
                 if migrate {

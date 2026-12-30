@@ -4,7 +4,7 @@ mod en;
 mod es;
 mod labels;
 
-use crate::{Design, Op, Pod, settings};
+use crate::{Design, settings};
 pub(crate) use labels::Labels;
 use std::fmt;
 
@@ -91,33 +91,5 @@ impl Labels {
             Design::Paper => self.paper,
         };
         Choice { value, label }
-    }
-
-    pub(crate) fn group_choice(&self, value: &'static str) -> Choice<&'static str> {
-        let label = match value {
-            "LLM" => self.llm,
-            "ComfyUI" => self.comfy,
-            _ => value,
-        };
-        Choice { value, label }
-    }
-
-    pub(crate) fn pod_state(&self, pod: Pod) -> &'static str {
-        match pod {
-            Pod::Running => self.running,
-            Pod::Stopped => self.stopped,
-            Pod::Missing => self.removed,
-            Pod::Offline => self.tunnel_missing,
-        }
-    }
-
-    pub(crate) fn operation(&self, op: Op) -> &'static str {
-        match op {
-            Op::Start => self.start,
-            Op::Stop => self.stop,
-            Op::Restart => self.restart,
-            Op::Delete | Op::DeleteVolumes => self.delete,
-            Op::Switch => self.switch,
-        }
     }
 }

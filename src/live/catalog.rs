@@ -67,6 +67,16 @@ impl Dashboard {
     /// Load what the current tab shows: GPU offers on the finder, data
     /// centers everywhere else.
     pub(super) fn load_catalog(&mut self, session: &accounts::Session) -> Task<Msg> {
+        if session.is_demo() {
+            if self.tab == Tab::Gpus {
+                self.finder.offers = crate::demo::offers(self.finder.cloud, self.finder.count);
+                self.finder.updated = Some(Instant::now());
+            } else {
+                self.centers = crate::demo::centers();
+            }
+            self.busy = false;
+            return Task::none();
+        }
         let client = session.client.clone();
         self.busy = true;
         if self.tab == Tab::Gpus {
