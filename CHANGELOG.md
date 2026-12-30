@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 
 ## Unreleased
 
+- An unreadable plugin registry or profile selection is no longer replaced by an empty one. Preferences that cannot be read or saved are reported on stderr.
+- Internal restructuring without a change to the interface: per-area event handlers for the live dashboard, typed IDs and pod states, `Debug` on every type and a lint policy in `Cargo.toml`.
+
 ## [0.2.1] – 2026-12-28
 
 First published release of the 0.2 line. The tag v0.2.0 exists, but its release was never published because GitHub could not assign macOS arm64 runners; 0.2.1 contains everything listed under 0.2.0 below.

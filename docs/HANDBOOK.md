@@ -303,7 +303,8 @@ first. The order in the code matches the window from top to bottom.
 | --- | --- |
 | Window size, initial values and messages (`Msg`) | [main.rs](../src/main.rs) |
 | Account setup and live overview | [view/accounts.rs](../src/view/accounts.rs), [view/live.rs](../src/view/live.rs) |
-| GPU search, live forms and SSH | [live.rs](../src/live.rs), [live/](../src/live/), [view/live/](../src/view/live/) |
+| GPU search, live forms and SSH | [live.rs](../src/live.rs) routes each event to its area in [live/](../src/live/): [catalog](../src/live/catalog.rs), [editing](../src/live/editing.rs), [access](../src/live/access.rs), [pod migration](../src/live/pod_migration.rs), [volume migration](../src/live/volume_migration.rs), [S3 key](../src/live/s3_key.rs). Views are in [view/live/](../src/view/live/) |
+| Typed IDs, run tokens and pod states | [domain.rs](../src/domain.rs) |
 | Catalog queries and REST changes | `runpod-rs`: `crates/core/src/runpod/catalog.rs`, `crates/core/src/runpod/operations.rs` |
 | Sessions and account switching | [accounts.rs](../src/accounts.rs) |
 | UI-independent services for vault, REST v2 and S3 | `runpod-rs`: `crates/core/src/{vault,runpod,s3}.rs` |
@@ -317,7 +318,7 @@ first. The order in the code matches the window from top to bottom.
 | Themes, icons and [aurora animation](../src/design/aurora.rs) | [design.rs](../src/design.rs) |
 | Reaction to clicks, inputs and timers | [update.rs](../src/update.rs) |
 | Language selection and texts | [i18n.rs](../src/i18n.rs), [English](../src/i18n/en.rs), [Deutsch](../src/i18n/de.rs), [Español](../src/i18n/es.rs) |
-| Saving theme and language | [settings.rs](../src/settings.rs) |
+| Saving theme, language and other preferences | [settings.rs](../src/settings.rs) |
 | Events and translatable log output | [log.rs](../src/log.rs) |
 | Sample data, profile assignment and rules for actions | [demo.rs](../src/demo.rs) |
 | Tests of the user flows | [tests.rs](../src/tests.rs) |
@@ -334,4 +335,5 @@ prompt.
 
 **Before a commit:** run `cargo fmt --check`,
 `cargo clippy --locked --all-targets -- -D warnings`
-and `cargo test --locked`.
+and `cargo test --locked`. The lint policy is the `[lints]` table in
+[Cargo.toml](../Cargo.toml).
