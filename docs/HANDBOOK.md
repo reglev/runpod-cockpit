@@ -263,6 +263,82 @@ preferences. In demo mode, no projects or shell scripts are read, no dialogs
 open the local filesystem, and no Runpod, vault, browser, SSH or other network
 services are called. Tests: `cargo test --locked`.
 
+## Troubleshooting
+
+### "Could not reach the Runpod API" although the network works
+
+**Cause.** A proxy that inspects TLS traffic (for example Zscaler in a company
+network) replaces the certificate of `api.runpod.io` with its own. Cockpit
+checks certificates against root certificates built into the program and does
+not use the certificate store of the operating system, so it rejects the
+replaced certificate. Browsers and `curl` trust the proxy through the system
+store and keep working. Cockpit reports every connection failure with the same
+message, so the rejected certificate is not named.
+
+The error can come and go. If the proxy inspects only IPv4 or only IPv6, it
+depends on which of the two a connection happens to use.
+
+**Check.** Ask who issued the certificate that arrives on your machine, once
+per address family:
+
+```bash
+for family in 4 6; do
+  openssl s_client -$family -connect api.runpod.io:443 -servername api.runpod.io \
+    </dev/null 2>/dev/null | openssl x509 -noout -issuer
+done
+```
+
+A public certificate authority is fine. The name of a security product means
+that the connection is inspected.
+
+**Solution.** Use a network without TLS inspection, or ask your network
+administrators to exempt `api.runpod.io`. Cockpit has no setting for this.
+Trusting the system certificate store is noted as a change for the SDK
+`runpod-rs`.
+
+### SSH console: "Permission denied (publickey)"
+
+The terminal opens, SSH refuses the login and the console shows exit code 255.
+
+**Cause.** SSH offered a key that is not registered with your Runpod account.
+The login uses a local SSH key, never the Runpod API key.
+
+Which key is offered depends on the **SSH identity** chosen under **Pods**:
+
+- `runpodctl-ssh-key` and `RunPod-Key-Go` are the keys in `~/.runpod/ssh/`.
+  They appear only if the files exist.
+- **OpenSSH** uses your normal SSH setup: the keys with default names such as
+  `~/.ssh/id_ed25519`, an SSH agent, or what `~/.ssh/config` says for
+  `ssh.runpod.io`. A key with another file name is not offered by itself.
+
+**Check.** Compare the fingerprint of your public key with the keys listed in
+the Runpod console under **Settings → SSH Public Keys**:
+
+```bash
+ssh-keygen -lf ~/.ssh/id_ed25519.pub
+```
+
+**Solution.** Either add that public key in the Runpod console, or tell
+OpenSSH which registered key to use for Runpod in `~/.ssh/config`:
+
+```
+Host ssh.runpod.io
+    IdentityFile ~/.ssh/my_runpod_key
+    IdentitiesOnly yes
+```
+
+### Running under WSL
+
+- **Keys.** WSL has its own home directory. SSH keys and saved accounts of
+  the Windows user are not visible there. Copy the SSH key you need to
+  `~/.ssh/` inside WSL.
+- **Accounts.** Without an unlocked Secret Service, Cockpit cannot store API
+  keys. Use **Session only**, or put the key into the `runpodctl`
+  configuration `~/.runpod/config.toml` as `apikey = "…"`; Cockpit reads this
+  file but never writes it.
+- **Window and terminal.** The window opens through X11, and the SSH console
+  opens in Windows Terminal when it is installed.
+
 ## Shared Rust crates and native CLIs
 
 The UI-independent core and the plugin interface are included as versioned

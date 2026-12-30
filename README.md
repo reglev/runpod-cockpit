@@ -95,6 +95,11 @@ Windows.
    conflicts, the required and available version. SSH and HTTPS are offered
    only once the container is actually running.
 
+If the Runpod API cannot be reached behind a company proxy that inspects TLS,
+or SSH answers `Permission denied (publickey)`, see
+[Troubleshooting](docs/HANDBOOK.md#troubleshooting) for the cause and the
+solution.
+
 ![GPU search with filters for cloud, count and VRAM and a price list sorted by availability](docs/images/gpus.png)
 
 ## Managing profiles natively
@@ -222,6 +227,7 @@ checks. Both can be bypassed deliberately with `--no-verify`.
 ## Learn more
 
 [Handbook and keyboard shortcuts](docs/HANDBOOK.md) ·
+[Troubleshooting](docs/HANDBOOK.md#troubleshooting) ·
 [Versioning rules](docs/RELEASES.md) ·
 [Python archive](https://github.com/reglev/runpod-cockpit/tree/archive/python-final)
 
