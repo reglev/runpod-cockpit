@@ -126,7 +126,7 @@ impl App {
             accounts::Accounts::demo(),
             demo::dashboard(),
             false,
-            Language::German,
+            Language::English,
             Design::Aurora,
         )
     }

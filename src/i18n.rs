@@ -19,13 +19,15 @@ impl Language {
     pub(crate) const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
 
     pub(crate) fn load() -> Self {
-        match settings::load(settings::Key::Language)
-            .as_deref()
-            .map(str::trim)
-        {
-            Some("en") => Self::English,
+        Self::from_saved(settings::load(settings::Key::Language).as_deref())
+    }
+
+    /// The saved choice, or English while none has been made.
+    fn from_saved(code: Option<&str>) -> Self {
+        match code.map(str::trim) {
+            Some("de") => Self::German,
             Some("es") => Self::Spanish,
-            _ => Self::German,
+            _ => Self::English,
         }
     }
 
@@ -92,5 +94,20 @@ impl Labels {
             Design::Paper => self.paper,
         };
         Choice { value, label }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_is_used_until_a_language_is_saved() {
+        assert_eq!(Language::from_saved(None), Language::English);
+        assert_eq!(Language::from_saved(Some("")), Language::English);
+        assert_eq!(Language::from_saved(Some("fr")), Language::English);
+        assert_eq!(Language::from_saved(Some("en\n")), Language::English);
+        assert_eq!(Language::from_saved(Some("de\n")), Language::German);
+        assert_eq!(Language::from_saved(Some("es")), Language::Spanish);
     }
 }

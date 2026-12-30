@@ -258,7 +258,8 @@ only the in-memory sample state and finish synchronously. **Disconnect**
 returns to the account selection; **Open demo** starts a fresh dashboard.
 
 In the top right, theme and language (**English**, **Deutsch**, **Español**)
-can be selected independently; demo defaults to German and does not save
+can be selected independently. Until a language is chosen the interface is
+English; the demo always starts in English and does not save
 preferences. In demo mode, no projects or shell scripts are read, no dialogs
 open the local filesystem, and no Runpod, vault, browser, SSH or other network
 services are called. Tests: `cargo test --locked`.
