@@ -4,6 +4,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 
 ## Unreleased
 
+- When SSH itself fails (exit code 255), the console adds a hint about registering the key or choosing another identity; the handbook has a new Troubleshooting section.
 - The SSH console no longer fails silently when the first terminal found exits at once: the next one is tried, Windows Terminal is used under WSL, and a notice appears if none starts.
 - Under WSL the window opens through X11. WSLg's Wayland compositor could crash on the first click and end the Cockpit.
 - An unreadable plugin registry or profile selection is no longer replaced by an empty one. Preferences that cannot be read or saved are reported on stderr.

@@ -114,7 +114,14 @@ pub(crate) fn run_console(user: &str, key: &str) {
         eprintln!("{}: {identity}", labels.ssh_identity);
         match identity.command(user).status() {
             Ok(status) => match status.code() {
-                Some(code) => eprintln!("\nSSH · {}: {code}", labels.exit_code),
+                Some(code) => {
+                    eprintln!("\nSSH · {}: {code}", labels.exit_code);
+                    // OpenSSH reports its own failures, such as a refused
+                    // key, with 255. Other codes come from the remote side.
+                    if code == 255 {
+                        eprintln!("{}", labels.ssh_failed_hint);
+                    }
+                }
                 None => eprintln!("\nSSH · {status}"),
             },
             Err(error) => eprintln!("SSH · {}: {error}", labels.ssh_launch_error),

@@ -216,6 +216,8 @@ pub(super) static LABELS: Labels = Labels {
     ssh_hint: "Registra la clave pública correspondiente en Runpod. OpenSSH usa tu configuración \
         predeterminada.",
     exit_code: "Código de salida",
+    ssh_failed_hint: "Si se rechazó la clave: registra su clave pública en Runpod o elige otra \
+        identidad SSH en Pods. Consulta Troubleshooting en el manual.",
     ssh_launch_error: "No se pudo iniciar OpenSSH",
     close_console: "Pulsa Enter para cerrar.",
     updated: "Actualizado",
