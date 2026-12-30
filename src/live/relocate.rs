@@ -245,7 +245,7 @@ pub(crate) enum VolumeStage {
     Cancelled,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Transfers {
     pub active: BTreeMap<PodId, Relocate>,
     pub volume_active: BTreeMap<VolumeId, VolumeTransfer>,
@@ -255,8 +255,26 @@ pub(crate) struct Transfers {
     pub s3_unavailable: bool,
     pub alternatives: Option<Arc<Vec<Offer>>>,
     pub picking: bool,
+    /// The S3 key while it is being typed. Never formatted.
     pub s3_input: String,
     pub save_error: bool,
+}
+
+// `s3_input` holds a key in clear until it is saved, so it is left out.
+impl std::fmt::Debug for Transfers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transfers")
+            .field("active", &self.active)
+            .field("volume_active", &self.volume_active)
+            .field("pod_migration", &self.pod_migration)
+            .field("volume_migration", &self.volume_migration)
+            .field("s3_secret", &self.s3_secret)
+            .field("s3_unavailable", &self.s3_unavailable)
+            .field("alternatives", &self.alternatives)
+            .field("picking", &self.picking)
+            .field("save_error", &self.save_error)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Transfers {
@@ -939,6 +957,18 @@ mod tests {
         Pod, Volume,
         catalog::{Cloud, Location},
     };
+
+    #[test]
+    fn debug_output_never_contains_an_s3_key() {
+        let transfers = Transfers {
+            s3_input: "s3_typed_canary".into(),
+            s3_secret: Some(runpod_cockpit::vault::Secret::new("s3_saved_canary".into())),
+            ..Transfers::default()
+        };
+        let output = format!("{transfers:?}");
+        assert!(output.contains("Transfers"));
+        assert!(!output.contains("canary"), "{output}");
+    }
 
     fn pod() -> Pod {
         serde_json::from_value(serde_json::json!({
