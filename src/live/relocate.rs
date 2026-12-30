@@ -107,6 +107,20 @@ pub(crate) enum VolumeFailure {
     Cancelled,
 }
 
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for VolumeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => f.write_str("the reviewed volume or target changed"),
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Transfer(error) => write!(f, "transfer failed: {error}"),
+            Self::Cancelled => f.write_str("the volume migration was cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for VolumeFailure {}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PodMigration {
     pub pod_id: String,

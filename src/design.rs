@@ -35,15 +35,18 @@ pub(crate) struct Colors {
 impl Design {
     pub(crate) const ALL: [Self; 3] = [Self::Aurora, Self::Darkmode, Self::Paper];
     pub(crate) fn load() -> Self {
-        match settings::read("theme").trim() {
-            "Papier" | "Paper" => Self::Paper,
-            "Darkmode" => Self::Darkmode,
+        match settings::load(settings::Key::Theme)
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("Papier" | "Paper") => Self::Paper,
+            Some("Darkmode") => Self::Darkmode,
             _ => Self::Aurora,
         }
     }
     pub(crate) fn save(self) -> std::io::Result<()> {
         settings::write(
-            "theme",
+            settings::Key::Theme,
             match self {
                 Self::Aurora => "Aurora",
                 Self::Darkmode => "Darkmode",

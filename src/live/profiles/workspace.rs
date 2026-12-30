@@ -28,6 +28,19 @@ pub(super) enum Error {
     Io,
 }
 
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "the workspace source or destination is invalid",
+            Self::NotEmpty => "the destination folder is not empty",
+            Self::Io => "the workspace could not be copied",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
 pub(super) fn install(source: &Path, destination: &Path, kind: Kind) -> Result<PathBuf, Error> {
     let source = validate_source_root(source)?;
     let source_id = validate_manifest(&source, kind)?;

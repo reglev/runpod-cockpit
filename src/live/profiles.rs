@@ -178,10 +178,15 @@ impl Default for Browser {
 }
 
 type Preferences = BTreeMap<String, BTreeMap<String, Selection>>;
-const FILE: &str = "profiles.json";
+
+/// An absent or invalid file is treated as empty and replaced by the next save.
+fn parse_preferences(text: Option<String>) -> Preferences {
+    text.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
 
 fn preferences() -> Preferences {
-    serde_json::from_str(&settings::read(FILE)).unwrap_or_default()
+    parse_preferences(settings::load(settings::Key::Profiles))
 }
 
 fn load_task(kind: Kind, root: PathBuf, token: Arc<()>) -> Task<Message> {
@@ -449,7 +454,11 @@ impl Browser {
         if cfg!(test) {
             return;
         }
-        let mut prefs = preferences();
+        // Never replace selections that exist but are unreadable right now.
+        let Ok(stored) = settings::read(settings::Key::Profiles) else {
+            return;
+        };
+        let mut prefs = parse_preferences(stored);
         prefs.entry(account.to_owned()).or_default().insert(
             self.kind.id().into(),
             Selection {
@@ -458,7 +467,7 @@ impl Browser {
             },
         );
         if let Ok(json) = serde_json::to_string(&prefs) {
-            let _ = settings::write(FILE, &json);
+            settings::remember(settings::Key::Profiles, &json);
         }
     }
 

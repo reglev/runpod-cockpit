@@ -19,9 +19,12 @@ impl Language {
     pub(crate) const ALL: [Self; 3] = [Self::English, Self::German, Self::Spanish];
 
     pub(crate) fn load() -> Self {
-        match settings::read("language").trim() {
-            "en" => Self::English,
-            "es" => Self::Spanish,
+        match settings::load(settings::Key::Language)
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("en") => Self::English,
+            Some("es") => Self::Spanish,
             _ => Self::German,
         }
     }
@@ -32,7 +35,7 @@ impl Language {
             Self::German => "de",
             Self::Spanish => "es",
         };
-        settings::write("language", code)
+        settings::write(settings::Key::Language, code)
     }
 
     pub(crate) fn labels(self) -> &'static Labels {

@@ -7,7 +7,7 @@ use runpod_cockpit::{
     runpodctl,
     vault::{self, Account, Secret},
 };
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Screen {
@@ -23,6 +23,25 @@ pub(crate) enum Error {
     Vault(vault::Error),
     Browser,
     Mismatch,
+}
+
+// Diagnostic text only. The interface shows translated labels instead.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(error) => write!(f, "runpodctl configuration error: {error:?}"),
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Vault(error) => write!(f, "credential vault error: {error:?}"),
+            Self::Browser => f.write_str("the browser could not be opened"),
+            Self::Mismatch => f.write_str("the saved key belongs to a different account"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn connection_preference() -> String {
+    settings::load(settings::Key::Connection).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,7 +144,7 @@ impl Accounts {
         // Start on the connecting screen whenever an automatic target exists,
         // so the login form is never rendered for a single startup frame.
         let connecting =
-            auto_target(&settings::read("connection"), accounts, config_available).is_some();
+            auto_target(&connection_preference(), accounts, config_available).is_some();
         Self {
             screen: Screen::Setup,
             error: saved.as_ref().err().copied().map(Error::Vault),
@@ -162,7 +181,7 @@ impl Accounts {
             self.connecting = false;
             return Task::none();
         }
-        let preference = settings::read("connection");
+        let preference = connection_preference();
         match auto_target(&preference, &self.saved, runpodctl::available()) {
             Some(AutoTarget::Config) => {
                 self.form = Form::default();
@@ -185,12 +204,11 @@ impl Accounts {
 
     fn enter(&mut self, account: Account, key: Secret, source: Source) -> Task<Event> {
         match source {
-            Source::Runpodctl => {
-                let _ = settings::write("connection", "runpodctl");
-            }
-            Source::Vault => {
-                let _ = settings::write("connection", &format!("account:{}", account.id));
-            }
+            Source::Runpodctl => settings::remember(settings::Key::Connection, "runpodctl"),
+            Source::Vault => settings::remember(
+                settings::Key::Connection,
+                &format!("account:{}", account.id),
+            ),
             Source::Temporary => {}
         }
         let client = match Runpod::new(key) {

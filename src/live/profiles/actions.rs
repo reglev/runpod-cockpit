@@ -118,6 +118,28 @@ pub(crate) enum Failure {
     Cancelled,
 }
 
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Api(error) => write!(f, "Runpod API error: {error:?}"),
+            Self::Timeout => f.write_str("the status check timed out"),
+            Self::Status => f.write_str("the profile status could not be determined"),
+            Self::Workflow(error) => write!(f, "workflow failed: {error}"),
+            Self::Cancelled => f.write_str("the action was cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Workflow(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) type Outcome = Result<(), Failure>;
 
 fn redact(line: &str) -> String {
@@ -313,6 +335,21 @@ pub(crate) enum RenameError {
     Exists,
     Io,
 }
+
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for RenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Root => "the root profile cannot be renamed",
+            Self::Invalid => "the profile name is invalid",
+            Self::Missing => "the profile configuration is missing",
+            Self::Exists => "a profile with this name already exists",
+            Self::Io => "the profile could not be renamed on disk",
+        })
+    }
+}
+
+impl std::error::Error for RenameError {}
 
 pub(crate) fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();

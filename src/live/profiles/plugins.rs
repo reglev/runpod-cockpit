@@ -11,7 +11,6 @@ use std::{
     sync::Arc,
 };
 
-const FILE: &str = "plugins.json";
 type Registry = BTreeMap<String, Vec<Plugin>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +130,20 @@ pub(crate) enum Error {
     NotEmpty,
     Io,
 }
+
+// Diagnostic text only. The interface shows translated labels instead.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "the plugin source or destination is invalid",
+            Self::NotEmpty => "the destination folder is not empty",
+            Self::Io => "the plugin could not be read or written",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Open,
@@ -161,11 +174,11 @@ pub(crate) struct Dialog {
 }
 
 fn read() -> Result<Registry, Error> {
-    let text = settings::read(FILE);
-    if text.is_empty() {
-        return Ok(Registry::default());
+    match settings::read(settings::Key::Plugins) {
+        Ok(Some(text)) if !text.is_empty() => serde_json::from_str(&text).map_err(|_| Error::Io),
+        Ok(_) => Ok(Registry::default()),
+        Err(_) => Err(Error::Io),
     }
-    serde_json::from_str(&text).map_err(|_| Error::Io)
 }
 impl Plugins {
     pub(crate) fn load(account: &str) -> Self {
@@ -184,7 +197,7 @@ impl Plugins {
         let mut registry = read()?;
         registry.insert(account.into(), self.saved.clone());
         settings::write(
-            FILE,
+            settings::Key::Plugins,
             &serde_json::to_string(&registry).map_err(|_| Error::Io)?,
         )
         .map_err(|_| Error::Io)
