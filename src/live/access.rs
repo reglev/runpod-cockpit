@@ -1,6 +1,6 @@
 //! Ways into a running pod: the SSH console, the copied SSH command and the
 //! HTTP endpoints. All of them require the pod to be ready.
-use super::{Notice, ssh};
+use super::{Gate, Notice, ssh};
 use crate::{App, Msg, domain::PodId};
 use iced::Task;
 
@@ -10,6 +10,23 @@ pub(crate) enum Event {
     Copy(PodId),
     Identity(ssh::Identity),
     OpenEndpoint(PodId, u16),
+    /// No terminal could be started for the SSH console.
+    ShellFailed,
+}
+
+impl Event {
+    pub(super) fn gate(&self) -> Gate {
+        match self {
+            Self::Shell(_) | Self::Copy(_) | Self::Identity(_) | Self::OpenEndpoint(..) => {
+                Gate::Request
+            }
+            Self::ShellFailed => Gate::Free,
+        }
+    }
+}
+
+fn msg(event: Event) -> Msg {
+    Msg::Live(super::Event::Access(event))
 }
 
 impl App {
@@ -42,6 +59,7 @@ impl App {
                 }
             }
             Event::Identity(identity) => live.identities.selected = identity,
+            Event::ShellFailed => live.notice = Some(Notice::ShellError),
             Event::Shell(ref id) | Event::Copy(ref id) => {
                 let user = snapshot
                     .pods
@@ -57,9 +75,21 @@ impl App {
                     live.notice = Some(Notice::Copied);
                     return iced::clipboard::write(live.identities.selected.clipboard(user));
                 }
-                if ssh::open(user, live.identities.selected).is_err() {
-                    live.notice = Some(Notice::ShellError);
-                }
+                // Finding a terminal that stays up can take a moment, so it
+                // runs off the interface thread.
+                let (user, identity) = (user.to_owned(), live.identities.selected);
+                return Task::future(async move {
+                    tokio::task::spawn_blocking(move || ssh::open(&user, identity))
+                        .await
+                        .is_ok_and(|opened| opened.is_ok())
+                })
+                .then(|opened| {
+                    if opened {
+                        Task::none()
+                    } else {
+                        Task::done(msg(Event::ShellFailed))
+                    }
+                });
             }
         }
         Task::none()

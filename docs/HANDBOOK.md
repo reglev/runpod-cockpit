@@ -224,7 +224,10 @@ precedence over keyboard shortcuts.
   with a registered public key. Login uses a local SSH key, not the Runpod
   API key. The displayed return code comes from the SSH client; even with
   code 0, the proxy may report that the container is not running. After the
-  connection ends, **Enter** or **Ctrl+C** closes the console. Under
+  connection ends, **Enter** or **Ctrl+C** closes the console. On Linux the
+  first terminal that stays open is used; under WSL this is Windows Terminal
+  when it is installed. If none can be started, a notice suggests copying
+  the command. Under
   **Pods → SSH key**, `~/.runpod/ssh/runpodctl-ssh-key` and the older
   `~/.runpod/ssh/RunPod-Key-Go` are available for selection, if present.
   **OpenSSH** uses the normal SSH configuration including the agent. The

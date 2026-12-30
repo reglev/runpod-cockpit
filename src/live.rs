@@ -90,9 +90,8 @@ impl Event {
         match self {
             Self::ProfileSnapshot(..) | Self::Profiles(_) | Self::Observed(_) => Gate::Free,
             Self::Images(ImageEvent::Loaded(_)) => Gate::Response,
-            Self::Images(_) | Self::Tab(_) | Self::Refresh | Self::Cancel | Self::Access(_) => {
-                Gate::Request
-            }
+            Self::Images(_) | Self::Tab(_) | Self::Refresh | Self::Cancel => Gate::Request,
+            Self::Access(event) => event.gate(),
             Self::Catalog(event) => event.gate(),
             Self::Editor(event) => event.gate(),
             Self::S3(event) => event.gate(),

@@ -4,6 +4,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The earlier Python v
 
 ## Unreleased
 
+- The SSH console no longer fails silently when the first terminal found exits at once: the next one is tried, Windows Terminal is used under WSL, and a notice appears if none starts.
 - Under WSL the window opens through X11. WSLg's Wayland compositor could crash on the first click and end the Cockpit.
 - An unreadable plugin registry or profile selection is no longer replaced by an empty one. Preferences that cannot be read or saved are reported on stderr.
 - Internal restructuring without a change to the interface: per-area event handlers for the live dashboard, typed IDs and pod states, `Debug` on every type and a lint policy in `Cargo.toml`.
